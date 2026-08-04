@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { InterviewReport, CandidateInfo, StructuredInterviewTurn, TurnEvaluation } from '../agent';
-import { CheckCircle, AlertTriangle, Target, Award, ChevronRight, Send, Loader2, Download, ArrowDownRight } from 'lucide-react';
+import { Claim, ClaimEvaluation, InterviewMode, InterviewReport, CandidateInfo, StructuredInterviewTurn, TurnEvaluation } from '../agent';
+import { CheckCircle, AlertTriangle, Target, Award, ChevronRight, Send, Loader2, Download, ArrowDownRight, NotebookPen } from 'lucide-react';
 import { Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, ResponsiveContainer } from 'recharts';
 import { motion } from 'motion/react';
 import { useAudio, generateTTS } from '../voice';
@@ -10,6 +10,14 @@ interface ReportScreenProps {
   report: InterviewReport;
   candidateInfo: CandidateInfo;
   history: StructuredInterviewTurn[];
+  /** Session claims — lets the retro export pair each weak claim with the
+   *  must-verify points and evidence hints it was originally probed against.
+   *  Optional for backward compatibility. */
+  claims?: Claim[];
+  /** Interview mode — drives the retro export's "where to backfill" hints. */
+  mode?: InterviewMode;
+  /** One-sentence role context for the retro export header. */
+  roleContext?: string;
 }
 
 // Shared recommendation palette — mirrors the HR Dashboard's getRecommendationColor
@@ -61,10 +69,133 @@ function StatusPill({ status }: { status?: string }) {
   );
 }
 
-export default function ReportScreen({ report, candidateInfo, history }: ReportScreenProps) {
+// ---------------------------------------------------------------------------
+// Retro export — a markdown debrief shaped for self-review workflows:
+// prioritized weak-point backfill list (paired with the original must-verify
+// points and evidence hints each claim was probed against), a spaced-repetition
+// checklist, reusable strengths, and next-session focus. Pure function,
+// exported for tests.
+// ---------------------------------------------------------------------------
+
+const SEVERITY_ORDER: Record<string, number> = { unverified: 0, weak: 1, partial: 2, strong: 3 };
+
+const MODE_BACKFILL_HINT: Record<string, { zh: string; en: string }> = {
+  deep_dive: { zh: '项目深挖材料（架构叙事、数字口径、失败处理细节）', en: 'project deep-dive material (architecture narrative, metric provenance, failure handling)' },
+  ml_breadth: { zh: 'ML 理论大纲的对应主题（推导与直觉两层都补）', en: 'the matching ML theory syllabus topic (both derivation and intuition)' },
+  behavioral: { zh: '行为故事库（补 STAR 结构与可量化结果）', en: 'the behavioral story bank (STAR structure and quantified outcomes)' },
+  mlsd: { zh: '系统设计框架的对应阶段（补权衡与量化估算）', en: 'the matching system-design framework stage (trade-offs and estimates)' },
+};
+
+export function buildRetroMarkdown(opts: {
+  report: InterviewReport;
+  candidateInfo: CandidateInfo;
+  claims?: Claim[];
+  mode?: InterviewMode;
+  roleContext?: string;
+  date?: string;
+}): string {
+  const { report, claims = [], mode = 'deep_dive', roleContext, date } = opts;
+  // Follow the report's own language (reportLanguage config) via a CJK sniff.
+  const zh = /[一-鿿]/.test(`${report.summary || ''}${(report.claimEvaluations || [])[0]?.strengths?.[0] || ''}`);
+  const day = date || new Date().toISOString().slice(0, 10);
+  const modeLabel = { deep_dive: 'Deep Dive', ml_breadth: 'ML Breadth', behavioral: 'Behavioral', mlsd: 'ML System Design' }[mode] || mode;
+  const backfill = (MODE_BACKFILL_HINT[mode] || MODE_BACKFILL_HINT.deep_dive)[zh ? 'zh' : 'en'];
+
+  const findClaim = (ce: ClaimEvaluation): Claim | undefined =>
+    claims.find(c => (ce.claimId && c.id === ce.claimId) || c.claim === ce.claimText);
+
+  const evals = report.claimEvaluations || [];
+  const weak = [...evals]
+    .filter(ce => (ce.verificationStatus || 'unverified') !== 'strong')
+    .sort((a, b) => (SEVERITY_ORDER[a.verificationStatus] ?? 0) - (SEVERITY_ORDER[b.verificationStatus] ?? 0));
+  const strong = evals.filter(ce => ce.verificationStatus === 'strong');
+
+  const L = zh
+    ? { title: 'Mock 复盘', score: '总分', summary: '一句话摘要', role: '岗位背景',
+        s1: '① 弱点回填清单（优先级从高到低）', missing: '没答上的必验点', critique: '报告点评',
+        ideal: '强答案特征（出题基准）', to: '回填去处', none: '（本场没有未过关的 claim——打更难的包或调 strict 档）',
+        s2: '② 抽查池（整段复制进 nightly-review / 间隔重复清单）', firstMiss: '失分',
+        s3: '③ 面试叙事素材（答得好的，留给真实面试复用）',
+        s4: '④ 下一场怎么打', risks: '注意事项（风险旗标）',
+        undetermined: '本场未能确认（下场主动补证）', confidence: '证据置信度', rubric: '评分口径' }
+    : { title: 'Mock Debrief', score: 'Score', summary: 'Summary', role: 'Role context',
+        s1: '① Weak-point backfill list (highest priority first)', missing: 'Missed must-verify points', critique: 'Report critique',
+        ideal: 'What a strong answer sounds like (probe baseline)', to: 'Backfill into', none: '(No failed claims this session — pick a harder pack or strict mode)',
+        s2: '② Drill pool (paste into your spaced-repetition checklist)', firstMiss: 'missed',
+        s3: '③ Interview narrative material (reuse what landed well)',
+        s4: '④ Next session', risks: 'Watch-outs (risk flags)',
+        undetermined: 'Not determined this session (proactively prove next time)', confidence: 'evidence confidence', rubric: 'Scoring basis' };
+
+  const lines: string[] = [];
+  lines.push(`# ${L.title} · ${day} · ${modeLabel}`);
+  lines.push('');
+  lines.push(`- ${L.score}: ${report.overallScore}/100 (${report.overallRecommendation})`);
+  if (roleContext) lines.push(`- ${L.role}: ${roleContext}`);
+  if (report.summary) lines.push(`- ${L.summary}: ${report.summary}`);
+  if (report.meta?.rubricVersion) lines.push(`- ${L.rubric}: rubric ${report.meta.rubricVersion} · ${report.meta.model || ''} · deterministic weighted`);
+  lines.push('');
+  lines.push(`## ${L.s1}`);
+  lines.push('');
+  if (weak.length === 0) {
+    lines.push(L.none);
+  }
+  weak.forEach((ce, i) => {
+    const src = findClaim(ce);
+    const conf = typeof ce.confidence === 'number' ? `｜${L.confidence} ${Math.round(ce.confidence * 100)}%` : '';
+    lines.push(`### ${i + 1}. [${(ce.verificationStatus || 'unverified').toUpperCase()}] ${src?.topic || ce.claimText}${ce.experienceName ? `（${ce.experienceName}）` : ''}${conf}`);
+    if ((ce.missingPoints || []).length) lines.push(`- ${L.missing}: ${ce.missingPoints.join('；')}`);
+    if ((ce.weaknesses || []).length) lines.push(`- ${L.critique}: ${ce.weaknesses.join('；')}`);
+    const ideal = [...(src?.mustVerify || []), ...(src?.evidenceHints || [])];
+    if (ideal.length) lines.push(`- ${L.ideal}: ${ideal.join('；')}`);
+    lines.push(`- ${L.to}: ${backfill}`);
+    lines.push('');
+  });
+  lines.push(`## ${L.s2}`);
+  lines.push('');
+  weak.forEach(ce => {
+    const src = findClaim(ce);
+    (ce.missingPoints || []).forEach(p => lines.push(`- [ ] ${src?.topic || ce.claimText}: ${p} (${day} ${L.firstMiss})`));
+  });
+  lines.push('');
+  lines.push(`## ${L.s3}`);
+  lines.push('');
+  (report.strongestAreas || []).forEach(a => lines.push(`- ${a}`));
+  strong.forEach(ce => (ce.strengths || []).forEach(s => lines.push(`- ${ce.experienceName ? `[${ce.experienceName}] ` : ''}${s}`)));
+  lines.push('');
+  lines.push(`## ${L.s4}`);
+  lines.push('');
+  (report.suggestedNextRoundFocus || []).forEach(f => lines.push(`- ${f}`));
+  if ((report.riskFlags || []).length) {
+    lines.push(`- ${L.risks}: ${report.riskFlags.join('；')}`);
+  }
+  (report.uncertainties || []).forEach(u => lines.push(`- ${L.undetermined}: ${u}`));
+  lines.push('');
+  return lines.join('\n');
+}
+
+export default function ReportScreen({ report, candidateInfo, history, claims, mode, roleContext }: ReportScreenProps) {
   const [emailTo, setEmailTo] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [sendStatus, setSendStatus] = useState<'IDLE' | 'SUCCESS' | 'ERROR'>('IDLE');
+  const [retroDone, setRetroDone] = useState(false);
+
+  const handleRetroExport = () => {
+    const md = buildRetroMarkdown({ report, candidateInfo, claims, mode, roleContext });
+    // Download the .md AND put it on the clipboard — the debrief usually gets
+    // pasted straight into a review log.
+    try { navigator.clipboard?.writeText(md); } catch { /* clipboard optional */ }
+    const blob = new Blob([md], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Mock_Debrief_${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setRetroDone(true);
+    window.setTimeout(() => setRetroDone(false), 2500);
+  };
 
   // Replay State
   const { playTTS, fallbackTTS, stopAudio } = useAudio();
@@ -305,6 +436,11 @@ export default function ReportScreen({ report, candidateInfo, history }: ReportS
               <div className="flex items-baseline gap-1">
                 <span className="text-5xl font-display font-bold text-white">{report.overallScore}</span>
                 <span className="text-white/40 font-medium">/100</span>
+                {report.meta && (
+                  <span className="block text-[10px] text-white/30 mt-1.5 normal-case tracking-normal" title={report.meta.scoreFormula}>
+                    rubric {report.meta.rubricVersion} · {report.meta.model} · deterministic weighted
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -339,6 +475,14 @@ export default function ReportScreen({ report, candidateInfo, history }: ReportS
           </div>
 
           <div className="hidden sm:block w-px h-8 bg-white/10"></div>
+
+          <button
+            onClick={handleRetroExport}
+            className="w-full sm:w-auto flex items-center justify-center gap-2 bg-primary/10 border border-primary/25 text-primary hover:bg-primary/15 px-5 py-2 rounded-lg text-sm font-bold transition-all shrink-0"
+          >
+            {retroDone ? <CheckCircle size={18} /> : <NotebookPen size={18} />}
+            {retroDone ? 'Copied + Saved' : 'Retro Export (.md)'}
+          </button>
 
           <button
             onClick={handleDownloadRecord}
@@ -439,6 +583,18 @@ export default function ReportScreen({ report, candidateInfo, history }: ReportS
                       }`}>
                         RISK: {claimEval.riskLevel?.toUpperCase() || 'UNKNOWN'}
                       </div>
+                      {typeof claimEval.confidence === 'number' && (
+                        <div
+                          className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap border ${
+                            claimEval.confidence >= 0.7 ? 'bg-white/5 text-white/60 border-white/10' :
+                            claimEval.confidence >= 0.4 ? 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20' :
+                            'bg-red-500/10 text-red-400 border-red-500/20'
+                          }`}
+                          title="Evidence sufficiency for scoring this claim (not candidate skill)"
+                        >
+                          CONF {Math.round(claimEval.confidence * 100)}%
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -450,6 +606,19 @@ export default function ReportScreen({ report, candidateInfo, history }: ReportS
                           <div key={key} className="bg-white/5 rounded p-2 text-center border border-white/10">
                             <div className="text-[10px] text-white/40 uppercase tracking-wider mb-1">{key.replace(/([A-Z])/g, ' $1').trim()}</div>
                             <div className="font-semibold text-white">{val}/10</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Score justifications (rubric v2026-08-05+) — verbatim quotes anchoring the extreme scores */}
+                    {(claimEval.scoreJustifications ?? []).length > 0 && (
+                      <div className="space-y-2">
+                        {(claimEval.scoreJustifications ?? []).map((j, jIdx) => (
+                          <div key={jIdx} className="bg-white/[0.03] border border-white/10 rounded-lg px-3 py-2 text-sm">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-primary/80 mr-2">{j.dimension.replace(/([A-Z])/g, ' $1').trim()}</span>
+                            <span className="text-white/70 italic">“{j.quote}”</span>
+                            <span className="block text-xs text-white/45 mt-1">{j.rationale}</span>
                           </div>
                         ))}
                       </div>
@@ -573,6 +742,24 @@ export default function ReportScreen({ report, candidateInfo, history }: ReportS
                 <p className="text-sm text-white/40 italic">No significant risk flags identified.</p>
               )}
             </div>
+
+            {/* Uncertainties (rubric v2026-08-05+) — what the interview could NOT determine */}
+            {(report.uncertainties ?? []).length > 0 && (
+              <div className="bg-white/5 rounded-2xl shadow-sm border border-white/10 p-6">
+                <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+                  <Target className="text-blue-400" size={20} />
+                  Not Determined
+                </h3>
+                <ul className="space-y-3">
+                  {(report.uncertainties ?? []).map((u, i) => (
+                    <li key={i} className="flex items-start gap-2 text-white/70 text-sm">
+                      <ChevronRight size={16} className="text-blue-400 mt-0.5 shrink-0" />
+                      <span>{u}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="bg-white/5 rounded-2xl shadow-sm border border-white/10 p-6">
               <h3 className="text-lg font-semibold text-white mb-4">Suggested Next Round Focus</h3>

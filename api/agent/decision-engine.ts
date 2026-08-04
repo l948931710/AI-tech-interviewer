@@ -1,4 +1,4 @@
-import { Claim } from '../../src/agent/types';
+import { Claim, InterviewMode } from '../../src/agent/types';
 
 /**
  * Pure decision functions for the interview state machine.
@@ -12,6 +12,131 @@ import { Claim } from '../../src/agent/types';
  * enforces, so overrides should only fire on model mistakes. If you change a
  * threshold or rule in one place, update the other (and the tests) together.
  */
+
+// ---------------------------------------------------------------------------
+// 0. Mode phrasing packs
+// ---------------------------------------------------------------------------
+// Canned questions the engine speaks without an LLM call. The deep_dive (and
+// undefined-mode) branches MUST stay byte-identical to the original literals —
+// legacy sessions and the existing unit tests depend on them. Only the three
+// new modes add wording. END_INTERVIEW closers are mode-agnostic and unchanged.
+
+type PhraseMode = InterviewMode | undefined;
+
+/** Fast-path claim-skip transition (first canned NEXT_CLAIM wording). */
+function skipTransitionQuestion(mode: PhraseMode, language: 'zh-CN' | 'en-US', nextClaim: Claim): string {
+  const zh = language === 'zh-CN';
+  switch (mode) {
+    case 'ml_breadth':
+      return zh
+        ? `好的，这个主题先到这里。我们进入下一个主题：${nextClaim.experienceName || nextClaim.topic}。关于"${nextClaim.claim}"，你能讲讲你的理解吗？`
+        : `Alright, let's leave this topic here. Moving to the next topic: ${nextClaim.experienceName || nextClaim.topic}. Could you walk me through your understanding of "${nextClaim.claim}"?`;
+    case 'behavioral':
+      return zh
+        ? `好的，明白了。我们聊下一个话题：${nextClaim.experienceName || '下一个行为维度'}。${nextClaim.claim}`
+        : `Alright, understood. Let's move to the next topic: ${nextClaim.experienceName || 'the next competency'}. ${nextClaim.claim}`;
+    case 'mlsd':
+      return zh
+        ? `好的，这个环节先到这里。我们进入下一个环节：${nextClaim.topic}。${nextClaim.claim}`
+        : `Alright, let's move to the next stage: ${nextClaim.topic}. ${nextClaim.claim}`;
+    default:
+      return zh
+        ? `好的，关于这点我了解了。接下来我们聊聊你的另一段经历：${nextClaim.experienceName || '相关项目'}。关于"${nextClaim.claim}"，你能详细说说吗？`
+        : `Alright, I understand. Next, let's discuss another experience of yours: ${nextClaim.experienceName || 'a related project'}. Could you elaborate on "${nextClaim.claim}"?`;
+  }
+}
+
+/** Gentle re-approach after a FIRST non-answer. */
+function gentleRetryQuestion(mode: PhraseMode, language: 'zh-CN' | 'en-US'): string {
+  const zh = language === 'zh-CN';
+  switch (mode) {
+    case 'ml_breadth':
+      return zh
+        ? "没关系，我们换个角度：这个概念主要解决什么问题？从直觉层面讲讲就好。"
+        : "That's alright. Let's try another angle: what problem does this concept mainly solve? An intuitive explanation is fine.";
+    case 'behavioral':
+      return zh
+        ? "没关系，可以先从背景讲起：当时是什么情况，你的角色是什么？"
+        : "That's alright. Let's start with the context: what was the situation, and what was your role?";
+    case 'mlsd':
+      return zh
+        ? "没关系，我们缩小一点范围：你会从哪里入手？先说说你的第一步。"
+        : "That's alright. Let's narrow it down: where would you start? Walk me through your first step.";
+    default:
+      return zh
+        ? "没关系，能换个角度聊聊你负责的具体工作吗？"
+        : "That's alright. Could you talk about your responsibilities from another perspective?";
+  }
+}
+
+/** Override-ladder NEXT_CLAIM transition (second canned wording). */
+function overrideTransitionQuestion(mode: PhraseMode, language: 'zh-CN' | 'en-US', nextClaim: Claim): string {
+  const zh = language === 'zh-CN';
+  switch (mode) {
+    case 'ml_breadth':
+      return zh
+        ? `好的。下一个主题：${nextClaim.experienceName || nextClaim.topic}。关于"${nextClaim.claim}"，能讲讲你的理解吗？`
+        : `Alright. Next topic: ${nextClaim.experienceName || nextClaim.topic}. Could you explain "${nextClaim.claim}"?`;
+    case 'behavioral':
+      return zh
+        ? `好的。下一个话题：${nextClaim.experienceName || '下一个行为维度'}。${nextClaim.claim}`
+        : `Alright. Next topic: ${nextClaim.experienceName || 'the next competency'}. ${nextClaim.claim}`;
+    case 'mlsd':
+      return zh
+        ? `好的。下一个环节：${nextClaim.topic}。${nextClaim.claim}`
+        : `Alright. Next stage: ${nextClaim.topic}. ${nextClaim.claim}`;
+    default:
+      return zh
+        ? `好的。接下来聊聊另一段经历：${nextClaim.experienceName}。关于"${nextClaim.claim}"，能详细说说吗？`
+        : `Alright. Let's move to ${nextClaim.experienceName}. Could you elaborate on "${nextClaim.claim}"?`;
+  }
+}
+
+/** Override-ladder FOLLOW_UP targeting a known missing must-verify point. */
+function targetedFollowUpQuestion(mode: PhraseMode, language: 'zh-CN' | 'en-US', targetPoint: string): string {
+  const zh = language === 'zh-CN';
+  switch (mode) {
+    case 'ml_breadth':
+      return zh
+        ? `关于这个主题，我还想听你讲讲「${targetPoint}」，能展开说说吗？`
+        : `On this topic, I'd like to hear more about "${targetPoint}". Could you elaborate?`;
+    case 'behavioral':
+      return zh
+        ? `关于这件事，我还想具体了解「${targetPoint}」，能展开说说吗？`
+        : `About this experience, I'd like to hear more about "${targetPoint}". Could you walk me through it?`;
+    case 'mlsd':
+      return zh
+        ? `在这个环节里，我还想听你讲讲「${targetPoint}」，能展开吗？`
+        : `Within this stage, I'd like to hear more about "${targetPoint}". Could you expand on it?`;
+    default:
+      return zh
+        ? `关于这段经历，我还想具体了解「${targetPoint}」，能展开说说吗？`
+        : `On this experience, I'd like to hear more about "${targetPoint}". Could you walk me through it?`;
+  }
+}
+
+/** Override-ladder FOLLOW_UP with no specific missing point. */
+function genericDeepenQuestion(mode: PhraseMode, language: 'zh-CN' | 'en-US'): string {
+  const zh = language === 'zh-CN';
+  switch (mode) {
+    case 'behavioral':
+      return zh
+        ? "能再具体一些吗？比如你当时具体做了什么、结果如何？"
+        : "Could you be more specific — what exactly did you do, and what was the outcome?";
+    case 'mlsd':
+      return zh
+        ? "能再深入讲讲这里的设计取舍吗？"
+        : "Could you go deeper into the design trade-offs here?";
+    case 'ml_breadth':
+      return zh
+        ? "关于这一点，你能再深入讲讲原理和取舍吗？"
+        : "Could you go deeper into the underlying mechanics and trade-offs?";
+    default:
+      return zh
+        ? "关于这一点，你能再深入讲讲技术细节吗？"
+        : "Regarding that, could you dive deeper into the technical details?";
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 1. Non-answer fast-path detection
@@ -34,6 +159,8 @@ export interface NonAnswerContext {
   language: 'zh-CN' | 'en-US';
   /** Depth/time limit reached — a retry follow-up is no longer allowed. */
   forceNextClaim?: boolean;
+  /** Interview mode for canned phrasing. Omitted/deep_dive → original wording. */
+  mode?: InterviewMode;
 }
 
 /**
@@ -60,9 +187,7 @@ export function detectNonAnswer(
   // gentle retry follow-up is no longer an option even on a first non-answer.
   if (ctx.consecutiveNonAnswers >= 1 || ctx.isGracefulEnd || !!ctx.forceNextClaim) {
     if (ctx.nextClaim && !ctx.isGracefulEnd && ctx.consecutiveFailedClaims < 2) {
-      const fallbackQ = ctx.language === 'zh-CN'
-        ? `好的，关于这点我了解了。接下来我们聊聊你的另一段经历：${ctx.nextClaim.experienceName || '相关项目'}。关于"${ctx.nextClaim.claim}"，你能详细说说吗？`
-        : `Alright, I understand. Next, let's discuss another experience of yours: ${ctx.nextClaim.experienceName || 'a related project'}. Could you elaborate on "${ctx.nextClaim.claim}"?`;
+      const fallbackQ = skipTransitionQuestion(ctx.mode, ctx.language, ctx.nextClaim);
       return {
         answerStatus: 'non_answer', decision: 'NEXT_CLAIM',
         nextQuestion: fallbackQ, spokenQuestion: fallbackQ,
@@ -83,9 +208,7 @@ export function detectNonAnswer(
       };
     }
   } else {
-    const fallbackQ = ctx.language === 'zh-CN'
-      ? "没关系，能换个角度聊聊你负责的具体工作吗？"
-      : "That's alright. Could you talk about your responsibilities from another perspective?";
+    const fallbackQ = gentleRetryQuestion(ctx.mode, ctx.language);
     return {
       answerStatus: 'non_answer', decision: 'FOLLOW_UP',
       followUpIntent: 'CLARIFY_GAP',
@@ -116,6 +239,8 @@ export interface OverrideContext {
   language: 'zh-CN' | 'en-US';
   /** Points covered on earlier turns — keeps the LLM from resurrecting them as "missing". */
   previouslyCoveredPoints?: string[];
+  /** Interview mode for canned phrasing. Omitted/deep_dive → original wording. */
+  mode?: InterviewMode;
 }
 
 /**
@@ -169,9 +294,7 @@ export function applyDecisionOverrides(parsed: Record<string, any>, ctx: Overrid
 
   if (decisionOverridden) {
     if (parsed.decision === 'NEXT_CLAIM' && ctx.nextClaim) {
-      parsed.nextQuestion = ctx.language === 'zh-CN'
-        ? `好的。接下来聊聊另一段经历：${ctx.nextClaim.experienceName}。关于"${ctx.nextClaim.claim}"，能详细说说吗？`
-        : `Alright. Let's move to ${ctx.nextClaim.experienceName}. Could you elaborate on "${ctx.nextClaim.claim}"?`;
+      parsed.nextQuestion = overrideTransitionQuestion(ctx.mode, ctx.language, ctx.nextClaim);
       parsed.spokenQuestion = parsed.nextQuestion;
     } else if (parsed.decision === 'END_INTERVIEW') {
       parsed.nextQuestion = ctx.language === 'zh-CN'
@@ -183,19 +306,46 @@ export function applyDecisionOverrides(parsed: Record<string, any>, ctx: Overrid
       // of a contextless "go deeper" prompt.
       const targetPoint = (parsed.missingPoints || [])[0];
       if (targetPoint) {
-        parsed.nextQuestion = ctx.language === 'zh-CN'
-          ? `关于这段经历，我还想具体了解「${targetPoint}」，能展开说说吗？`
-          : `On this experience, I'd like to hear more about "${targetPoint}". Could you walk me through it?`;
+        parsed.nextQuestion = targetedFollowUpQuestion(ctx.mode, ctx.language, targetPoint);
       } else {
-        parsed.nextQuestion = ctx.language === 'zh-CN'
-          ? "关于这一点，你能再深入讲讲技术细节吗？"
-          : "Regarding that, could you dive deeper into the technical details?";
+        parsed.nextQuestion = genericDeepenQuestion(ctx.mode, ctx.language);
       }
       parsed.spokenQuestion = parsed.nextQuestion;
     }
   }
 
   return decisionOverridden;
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Follow-up probe taxonomy (prompt-side)
+// ---------------------------------------------------------------------------
+// The eight probe shapes a real senior interviewer rotates through. Values are
+// response-protocol only (never persisted, never runtime-validated) — but
+// simulationJudge.ts and test fixtures compare these string literals, so the
+// three legacy names are pinned by tests and must not be renamed.
+
+export const FOLLOW_UP_INTENTS = [
+  'CLARIFY_GAP', 'DEEPEN', 'CHALLENGE', 'COUNTERFACTUAL',
+  'TRADEOFF', 'OWNERSHIP', 'EVIDENCE', 'FAILURE',
+] as const;
+
+/**
+ * Prompt block defining the probe shapes. Interpolated into next-step's
+ * system instruction as section "2b" — deliberately separate from
+ * buildDecisionRules(), whose output is verbatim-asserted by tests.
+ */
+export function buildFollowUpTaxonomy(): string {
+  return `2b. Follow-up Probe Taxonomy — when the decision is FOLLOW_UP, pick the ONE probe shape that best fits the gap, set followUpIntent to it, and craft the question in that shape:
+   - CLARIFY_GAP: a required point is unclear or unstated — pin down what they actually meant or did. ("What exactly did the 40% refer to?")
+   - DEEPEN: the answer is correct but shallow — push to mechanism level. ("Walk me through what actually happens internally when that runs.")
+   - CHALLENGE: stress the claim under changed conditions or scale. ("What breaks first if traffic grows 10x?")
+   - COUNTERFACTUAL: remove their chosen tool or approach — test transferable understanding. ("If you couldn't use a vector database at all, what would you do?")
+   - TRADEOFF: make them defend the choice against a named alternative. ("Why this over X — what did you give up?")
+   - OWNERSHIP: separate their personal contribution from the team's. ("Which part did you personally design and build?")
+   - EVIDENCE: verify how a result was measured. ("How was that number measured — what was the baseline and the eval set?")
+   - FAILURE: probe failure modes and lessons. ("Where did this approach fail or nearly fail, and what did you change?")
+   Vary the shape: check "Questions Already Asked For This Claim" and do NOT reuse the same probe shape on consecutive follow-ups for the same claim unless the candidate's answer specifically demands it.`;
 }
 
 // ---------------------------------------------------------------------------

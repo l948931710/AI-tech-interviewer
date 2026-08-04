@@ -90,6 +90,9 @@ export default function ReportView() {
         report={session.report}
         candidateInfo={session.candidateInfo}
         history={session.transcript}
+        claims={session.claims}
+        mode={session.mode}
+        roleContext={session.jobRoleContext}
       />
     </div>
   );

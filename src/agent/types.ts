@@ -1,3 +1,30 @@
+/**
+ * Interview mode. 'deep_dive' is the original resume-claim interview and the
+ * default everywhere — unknown/missing values MUST fall back to it so legacy
+ * sessions behave identically.
+ */
+export type InterviewMode = 'deep_dive' | 'ml_breadth' | 'behavioral' | 'mlsd';
+
+export type InterviewLanguage = 'zh-CN' | 'en-US';
+
+/**
+ * Per-session configuration stored in interview_sessions.interview_config.
+ * Every field is optional; a missing field means "exactly today's behavior"
+ * (40min hard / 35min graceful, standard follow-up caps, zh-CN report).
+ * Values are written by the browser and therefore untrusted — the server
+ * clamps them at read time in resolveInterviewConfig().
+ */
+export interface InterviewConfig {
+  /** Hard time limit in minutes. Server-clamped to [10, 40] (reaper-safe). */
+  durationMin?: number;
+  /** Follow-up pressure: lenient=1/1/2, standard=2/2/3 (today), strict=2/3/4. */
+  strictness?: 'lenient' | 'standard' | 'strict';
+  /** Pre-selects the candidate portal language via the invite link. */
+  defaultLanguage?: InterviewLanguage;
+  /** Language of the generated report. Default zh-CN (today's behavior). */
+  reportLanguage?: InterviewLanguage;
+}
+
 export interface WorkExperience {
   company: string;
   title: string;
@@ -61,6 +88,13 @@ export interface TurnEvaluation {
   notes: string;
 }
 
+/** Verbatim-quote justification tying one dimension score to the rubric. */
+export interface ScoreJustification {
+  dimension: string;
+  quote: string;
+  rationale: string;
+}
+
 export interface ClaimEvaluation {
   claimId?: string;
   claimText: string;
@@ -72,6 +106,22 @@ export interface ClaimEvaluation {
   weaknesses: string[];
   scores: EvaluationScores;
   turnEvaluations: TurnEvaluation[];
+  /** Optional (rubric v2026-08-05+): quotes for the 2 lowest + 1 highest scored dimensions. */
+  scoreJustifications?: ScoreJustification[];
+  /** Optional (rubric v2026-08-05+): 0-1 evidence sufficiency for scoring this claim. */
+  confidence?: number;
+}
+
+/** Audit stamp embedded in the report jsonb (rubric v2026-08-05+). */
+export interface ReportMeta {
+  rubricVersion?: string;
+  promptVersion?: string;
+  model?: string;
+  mode?: InterviewMode;
+  reportLanguage?: InterviewLanguage;
+  weights?: Record<string, number>;
+  scoreFormula?: string;
+  generatedAt?: string;
 }
 
 export interface InterviewReport {
@@ -82,6 +132,10 @@ export interface InterviewReport {
   riskFlags: string[];
   suggestedNextRoundFocus: string[];
   claimEvaluations: ClaimEvaluation[];
+  /** Optional (rubric v2026-08-05+): what could NOT be determined this interview. */
+  uncertainties?: string[];
+  /** Optional (rubric v2026-08-05+): audit stamp for score reconstruction. */
+  meta?: ReportMeta;
 }
 
 export interface StructuredInterviewTurn {
@@ -102,7 +156,7 @@ export interface StructuredInterviewTurn {
 
 export interface NextStep {
   decision: 'FOLLOW_UP' | 'NEXT_CLAIM' | 'END_INTERVIEW' | 'REPEAT_QUESTION';
-  followUpIntent?: 'CLARIFY_GAP' | 'DEEPEN' | 'CHALLENGE';
+  followUpIntent?: 'CLARIFY_GAP' | 'DEEPEN' | 'CHALLENGE' | 'COUNTERFACTUAL' | 'TRADEOFF' | 'OWNERSHIP' | 'EVIDENCE' | 'FAILURE';
   answerStatus: 'answered' | 'partial' | 'clarification_request' | 'non_answer';
   nextQuestion: string;
   spokenQuestion: string;

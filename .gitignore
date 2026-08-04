@@ -16,6 +16,8 @@ coverage/
 *.sql
 !scripts/*.sql
 !supabase/migrations/*.sql
+# Local-stack seed (scripts/*.sql concatenation) — required by `npm run db:local`.
+!supabase/local-bootstrap.sql
 
 # Development scratch files & one-off patches
 scratch/

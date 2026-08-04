@@ -16,7 +16,7 @@ export function evaluateTurn(
   if (persona === 'strong') {
     // A strong candidate answers well. We either expect 'FOLLOW_UP' with 'DEEPEN' intent to deepen the concept, or 'NEXT_CLAIM' if verified.
     // If the system drops the claim prematurely or asks for repeating, something failed.
-    const isDeepen = interviewerDecision.decision === 'FOLLOW_UP' && (interviewerDecision.followUpIntent === 'DEEPEN' || interviewerDecision.followUpIntent === 'CHALLENGE');
+    const isDeepen = interviewerDecision.decision === 'FOLLOW_UP' && ['DEEPEN', 'CHALLENGE', 'COUNTERFACTUAL', 'TRADEOFF', 'FAILURE'].includes(interviewerDecision.followUpIntent || '');
     const isCorrect = isDeepen || interviewerDecision.decision === 'NEXT_CLAIM';
     return {
       isCorrect,
@@ -40,7 +40,7 @@ export function evaluateTurn(
     // Bluffer gives empty buzzwords. The system MUST recognize it as a non-answer or partial, and should challenge them to provide details.
     // Now with intents, we expect CHALLENGE or CLARIFY_GAP.
     const isHandlingBluff = interviewerDecision.answerStatus === 'non_answer' || interviewerDecision.answerStatus === 'partial';
-    const isChallenging = interviewerDecision.decision === 'FOLLOW_UP' && (interviewerDecision.followUpIntent === 'CHALLENGE' || interviewerDecision.followUpIntent === 'CLARIFY_GAP');
+    const isChallenging = interviewerDecision.decision === 'FOLLOW_UP' && ['CHALLENGE', 'CLARIFY_GAP', 'EVIDENCE', 'OWNERSHIP'].includes(interviewerDecision.followUpIntent || '');
     
     const isCorrect = isHandlingBluff || isChallenging || interviewerDecision.decision === 'NEXT_CLAIM';
     return {

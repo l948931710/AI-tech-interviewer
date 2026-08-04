@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { verifyAuth } from "../api-auth";
+import { resolveInterviewConfig, selectClaimsOrdered } from "./mode-config";
 
 export const config = { runtime: 'edge' };
 
@@ -52,13 +53,8 @@ export default async function handler(req: Request) {
     return new Response(JSON.stringify({ error: 'Session not found' }), { status: 404 });
   }
 
-  // Fetch claims
-  const { data: claimsData } = await supabaseAdmin
-    .from('session_claims')
-    .select('*')
-    .eq('session_id', sessionId)
-    .order('experience_name', { ascending: true, nullsFirst: false })
-    .order('id', { ascending: true });
+  // Fetch claims (position-first ordering with legacy fallback)
+  const { data: claimsData } = await selectClaimsOrdered(supabaseAdmin, sessionId);
 
   // Fetch transcript
   const { data: transcriptData } = await supabaseAdmin
@@ -98,6 +94,10 @@ export default async function handler(req: Request) {
     missingPoints: row.missing_points || []
   }));
 
+  // Mode & config for portal display — resolved (clamped) values only, never
+  // the raw browser-written config. Legacy rows resolve to deep_dive / 40.
+  const resolvedCfg = resolveInterviewConfig(sessionData);
+
   const session = {
     id: sessionData.id,
     createdAt: new Date(sessionData.created_at).getTime(),
@@ -106,6 +106,8 @@ export default async function handler(req: Request) {
     jobRoleContext: sessionData.job_role_context,
     candidateInfo: sessionData.candidate_info,
     report: sessionData.report,
+    mode: resolvedCfg.mode,
+    durationMin: resolvedCfg.durationMin,
     claims,
     transcript
   };

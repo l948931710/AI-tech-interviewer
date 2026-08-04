@@ -53,6 +53,9 @@ export interface LLMUsageParams {
   // Error info
   errorCode?: string;
   segmentIndex?: number;
+
+  /** Engine prompt version (ENGINE_PROMPT_VERSION) for audit reconstruction. */
+  promptVersion?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,6 +103,13 @@ export async function logLLMUsage(
       payload.segment_index = params.segmentIndex;
     }
 
+    // Only set when provided so pre-migration schemas never see the column on
+    // unversioned calls (tts-stream); versioned calls fall back via the retry
+    // below — same pattern as segment_index.
+    if (params.promptVersion) {
+      payload.prompt_version = params.promptVersion;
+    }
+
     const { error } = await supabase
       .from('llm_usage_logs')
       .insert(payload);
@@ -110,6 +120,15 @@ export async function logLLMUsage(
         delete payload.segment_index;
         // Optionally append it to error_code to preserve the data temporarily
         payload.error_code = `${payload.error_code || 'SCHEMA_NOCACHE'} [segment_index:${params.segmentIndex}]`.trim();
+        const retry = await supabase.from('llm_usage_logs').insert(payload);
+        if (retry.error) {
+           console.error('[LLM-Logger] Retry failed:', retry.error.message);
+        }
+      } else if (error.message.includes('prompt_version')) {
+        // Pre-migration schema (20260805000004 not yet applied) — retry
+        // without the stamp; the logger stays fire-and-forget/fail-open.
+        console.warn('[LLM-Logger] prompt_version missing in DB schema cache. Retrying without it.');
+        delete payload.prompt_version;
         const retry = await supabase.from('llm_usage_logs').insert(payload);
         if (retry.error) {
            console.error('[LLM-Logger] Retry failed:', retry.error.message);

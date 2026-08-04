@@ -920,6 +920,11 @@ export default function Dashboard() {
                             </td>
                             <td className="px-6 py-4">
                               <span className="text-[13px] text-white/70">{session.candidateInfo.jobRole || 'Engineer'}</span>
+                              {session.mode && session.mode !== 'deep_dive' && (
+                                <span className="ml-2 inline-block px-2 py-0.5 rounded-md bg-primary/10 border border-primary/25 text-primary text-[10px] font-bold uppercase tracking-wider align-middle">
+                                  {session.mode === 'ml_breadth' ? 'ML Breadth' : session.mode === 'behavioral' ? 'Behavioral' : 'MLSD'}
+                                </span>
+                              )}
                             </td>
                             <td className="px-6 py-4">
                               {statusBadge(session.status)}
@@ -1021,7 +1026,7 @@ export default function Dashboard() {
                               {session.status === 'COMPLETED' || session.status === 'INTERVIEW_ENDED' || session.status === 'NOT_FINISHED' ? calculateDuration(session.transcript) : '—'}
                             </td>
                             <td className="px-6 py-4">
-                              {session.status === 'COMPLETED' && session.report?.overallScore ? (
+                              {session.status === 'COMPLETED' && session.report?.overallScore != null ? (
                                 <div className="flex items-center gap-3">
                                   <div className="w-16 bg-black/40 border border-white/5 h-1.5 rounded-full overflow-hidden">
                                     <div

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectNonAnswer, applyDecisionOverrides, buildDecisionRules, NonAnswerContext, OverrideContext, DecisionRulesContext } from '../../api/agent/decision-engine';
+import { detectNonAnswer, applyDecisionOverrides, buildDecisionRules, buildFollowUpTaxonomy, FOLLOW_UP_INTENTS, NonAnswerContext, OverrideContext, DecisionRulesContext } from '../../api/agent/decision-engine';
 import { CLAIM_A, CLAIM_B, CLAIM_C } from '../fixtures/claims';
 
 // ---------------------------------------------------------------------------
@@ -699,5 +699,109 @@ describe('buildDecisionRules', () => {
   it('mirrors Rule 3: after a prior non-answer, directs away from the claim', () => {
     const rules = buildDecisionRules(makeRulesCtx({ consecutiveNonAnswers: 1 }));
     expect(rules).toContain("If answerStatus is 'non_answer': decide NEXT_CLAIM");
+  });
+});
+
+// ===========================================================================
+// 8. Mode phrasing packs — new modes get mode wording; default stays original
+// ===========================================================================
+describe('mode phrasing — canned questions per interview mode', () => {
+  it('deep_dive / omitted mode keeps the original skip-transition wording', () => {
+    const noMode = detectNonAnswer('不知道', makeNonAnswerCtx({ consecutiveNonAnswers: 1 }));
+    const explicit = detectNonAnswer('不知道', makeNonAnswerCtx({ consecutiveNonAnswers: 1, mode: 'deep_dive' }));
+    expect(noMode!.nextQuestion).toContain('接下来我们聊聊你的另一段经历');
+    expect(explicit!.nextQuestion).toBe(noMode!.nextQuestion);
+  });
+
+  it('ml_breadth skip-transition speaks in topics, not experiences', () => {
+    const result = detectNonAnswer('不知道', makeNonAnswerCtx({ consecutiveNonAnswers: 1, mode: 'ml_breadth' }));
+    expect(result!.decision).toBe('NEXT_CLAIM');
+    expect(result!.nextQuestion).toContain('下一个主题');
+    expect(result!.nextQuestion).not.toContain('另一段经历');
+  });
+
+  it('mlsd first non-answer retries with a narrowing prompt', () => {
+    const result = detectNonAnswer('不知道', makeNonAnswerCtx({ mode: 'mlsd' }));
+    expect(result!.decision).toBe('FOLLOW_UP');
+    expect(result!.nextQuestion).toContain('缩小一点范围');
+  });
+
+  it('behavioral first non-answer redirects to situation context', () => {
+    const result = detectNonAnswer("I don't know", makeNonAnswerCtx({ mode: 'behavioral', language: 'en-US' }));
+    expect(result!.decision).toBe('FOLLOW_UP');
+    expect(result!.nextQuestion).toContain('what was the situation');
+  });
+
+  it('ml_breadth override transition uses topic wording', () => {
+    const parsed = makeParsed({ decision: 'FOLLOW_UP' });
+    const overridden = applyDecisionOverrides(parsed, makeOverrideCtx({
+      mode: 'ml_breadth',
+      followUpCountForCurrentClaim: 3,
+      maxFollowUpsPerClaim: 2,
+      hardLimitFollowUps: 3,
+    }));
+    expect(overridden).toBe(true);
+    expect(parsed.decision).toBe('NEXT_CLAIM');
+    expect(parsed.nextQuestion).toContain('下一个主题');
+  });
+
+  it('behavioral targeted follow-up rephrases around the experience', () => {
+    const parsed = makeParsed({
+      answerStatus: 'partial',
+      decision: 'NEXT_CLAIM',
+      missingPoints: [CLAIM_A.mustVerify[0]],
+    });
+    const overridden = applyDecisionOverrides(parsed, makeOverrideCtx({
+      mode: 'behavioral',
+      totalQuestionsAskedForCurrentClaim: 1,
+      minQuestionsPerClaim: 2,
+    }));
+    expect(overridden).toBe(true);
+    expect(parsed.decision).toBe('FOLLOW_UP');
+    expect(parsed.nextQuestion).toContain('关于这件事');
+    expect(parsed.nextQuestion).toContain(CLAIM_A.mustVerify[0]);
+  });
+
+  it('deep_dive override transition wording is unchanged by the mode param', () => {
+    const parsed = makeParsed({ decision: 'FOLLOW_UP' });
+    applyDecisionOverrides(parsed, makeOverrideCtx({
+      mode: 'deep_dive',
+      followUpCountForCurrentClaim: 3,
+      maxFollowUpsPerClaim: 2,
+      hardLimitFollowUps: 3,
+    }));
+    expect(parsed.nextQuestion).toContain('接下来聊聊另一段经历');
+  });
+});
+
+// ===========================================================================
+// 9. Follow-up probe taxonomy (P2) — prompt block + pinned legacy values
+// ===========================================================================
+describe('buildFollowUpTaxonomy — probe shapes', () => {
+  it('defines exactly 8 intents including the 3 legacy names (value-coupled to simulationJudge/fixtures)', () => {
+    expect(FOLLOW_UP_INTENTS).toHaveLength(8);
+    for (const legacy of ['CLARIFY_GAP', 'DEEPEN', 'CHALLENGE']) {
+      expect(FOLLOW_UP_INTENTS).toContain(legacy);
+    }
+  });
+
+  it('the prompt block names every intent with a definition and keeps the variety rule', () => {
+    const block = buildFollowUpTaxonomy();
+    for (const intent of FOLLOW_UP_INTENTS) {
+      expect(block).toContain(`- ${intent}:`);
+    }
+    expect(block).toContain('2b.');
+    expect(block).toContain('do NOT reuse the same probe shape on consecutive follow-ups');
+  });
+
+  it('does not leak into buildDecisionRules output (verbatim-asserted elsewhere)', () => {
+    const rules = buildDecisionRules({
+      forceNextClaim: false, hasNextClaim: true, repeatCountForCurrentQuestion: 0,
+      consecutiveNonAnswers: 0, totalQuestionsAskedForCurrentClaim: 3,
+      minQuestionsPerClaim: 2, followUpCountForCurrentClaim: 0,
+      maxFollowUpsPerClaim: 2, hardLimitFollowUps: 3,
+    });
+    expect(rules).not.toContain('COUNTERFACTUAL');
+    expect(rules).not.toContain('Probe Taxonomy');
   });
 });

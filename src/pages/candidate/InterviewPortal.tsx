@@ -1087,8 +1087,20 @@ export default function InterviewPortal() {
   }
 
   if (appState === 'READY' && session) {
-    const estimatedMinutes = 30;
+    const estimatedMinutes = session.durationMin || 30;
+    const sessionMode: string = session.mode || 'deep_dive';
     const guidance = micGuidance(micErrorName, isZh);
+    // Mode-aware copy (display only — the engine's behavior is server-driven).
+    const focusLine = {
+      ml_breadth: isZh ? '这是一场 AI 引导的机器学习基础电面，会逐个主题深入考察。' : 'This AI-guided screen quizzes you topic by topic on ML fundamentals.',
+      behavioral: isZh ? '这是一场 AI 引导的行为面试，会围绕你的真实经历按 STAR 深挖。' : 'This AI-guided behavioral session probes your real experiences STAR-style.',
+      mlsd: isZh ? '这是一场 AI 引导的口述系统设计面试，会按环节推进一道设计题。' : 'This AI-guided session walks one ML system design case stage by stage.',
+    }[sessionMode as 'ml_breadth' | 'behavioral' | 'mlsd'];
+    const unitsLine = {
+      ml_breadth: isZh ? `我们会聊到你的背景和 ${session.claims.length} 个考察主题。` : `We'll discuss your background and ${session.claims.length} theory topics.`,
+      behavioral: isZh ? `我们会聊到你的背景和 ${session.claims.length} 个行为话题。` : `We'll discuss your background and ${session.claims.length} behavioral topics.`,
+      mlsd: isZh ? `我们会完成一道设计题的 ${session.claims.length} 个环节。` : `We'll work through ${session.claims.length} stages of one design case.`,
+    }[sessionMode as 'ml_breadth' | 'behavioral' | 'mlsd'];
 
     return (
       <div className="min-h-screen bg-background text-white font-body flex flex-col relative overflow-hidden">
@@ -1117,10 +1129,14 @@ export default function InterviewPortal() {
                     {isZh ? <>欢迎来到你的 <br /><span className="aura-gradient-text">AURA 面试</span></> : <>Welcome to your <br /><span className="aura-gradient-text">Aura Session</span></>}
                   </h1>
                   <p className="text-lg text-white/70 leading-relaxed font-light">
+                    {/* jobRoleContext is by construction a full one-sentence JD
+                        summary (resumeParser prompt), never a short role name —
+                        render it as its own sentence instead of embedding it in
+                        "for the X role", which read as a run-on. */}
                     {isZh ? (
-                      <>你正在参加 <strong className="text-white font-medium">{session.jobRoleContext || '开发工程师'}</strong> 岗位的面试。这是一场由 AI 引导的对话，会围绕你的真实经历动态展开。</>
+                      <>本场面试的岗位背景：<strong className="text-white font-medium">{(session.jobRoleContext || '软件工程师岗位').replace(/[。.\s]+$/, '')}</strong>。{focusLine || '这是一场由 AI 引导的对话，会围绕你的真实经历动态展开。'}</>
                     ) : (
-                      <>You're interviewing for the <strong className="text-white font-medium">{session.jobRoleContext || 'Developer'}</strong> role. This AI-guided session is designed to explore your experience dynamically.</>
+                      <>Role context: <strong className="text-white font-medium">{(session.jobRoleContext || 'a software engineering role').replace(/[。.\s]+$/, '')}</strong>. {focusLine || 'This AI-guided session is designed to explore your experience dynamically.'}</>
                     )}
                   </p>
                 </div>
@@ -1144,7 +1160,7 @@ export default function InterviewPortal() {
                     <div>
                       <strong className="text-white font-medium block text-lg mb-1">{isZh ? `约 ${estimatedMinutes} 分钟` : `~${estimatedMinutes} Minutes`}</strong>
                       <span className="text-sm text-white/60 leading-relaxed block">
-                        {isZh ? `我们会聊到你的背景和 ${session.claims.length} 段具体经历。` : `We'll discuss your background and ${session.claims.length} specific experiences.`}
+                        {unitsLine || (isZh ? `我们会聊到你的背景和 ${session.claims.length} 段具体经历。` : `We'll discuss your background and ${session.claims.length} specific experiences.`)}
                       </span>
                     </div>
                   </li>

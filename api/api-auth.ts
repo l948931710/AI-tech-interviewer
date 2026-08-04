@@ -1,6 +1,17 @@
 import { createClient } from '@supabase/supabase-js';
 
 /**
+ * True only when the configured Supabase project is a LOCAL stack
+ * (supabase start). Containment gate for the login-free local mode: even if
+ * ALLOW_INSECURE_LOCAL_AUTH is mistakenly set on a cloud-pointing host, the
+ * pseudo-HR identity is never issued.
+ */
+export function isLocalSupabaseUrl(): boolean {
+  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
+  return /^https?:\/\/(127\.0\.0\.1|localhost|host\.docker\.internal)([:/]|$)/.test(url);
+}
+
+/**
  * Shared authentication helper for Vercel Edge API endpoints.
  * 
  * Supports two auth paths:
@@ -55,6 +66,15 @@ export async function verifyAuth(req: Request): Promise<
       console.error('[Auth] SECURITY: ALLOW_INSECURE_LOCAL_AUTH is set in a production runtime — ignoring the local auth bypass. Unset it immediately.');
     } else if (sessionId) {
       return { user: { id: `candidate-${sessionId}` } };
+    } else if (isLocalSupabaseUrl()) {
+      // Login-free local mode (dev-localdb.sh): requests with no session
+      // context (e.g. the HR-only /api/generate planner proxy) get a pseudo-HR
+      // identity. Gated on the Supabase URL being a LOCAL stack so a
+      // misconfigured flag on a cloud-pointing host still yields nothing.
+      // The id must never start with 'candidate-' — the per-session context
+      // checks depend on that prefix to bind candidate identities.
+      console.warn('[Auth] Local no-auth mode: issuing pseudo-HR identity (local Supabase stack only).');
+      return { user: { id: 'local-dev-hr' } };
     }
   }
 

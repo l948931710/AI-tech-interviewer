@@ -1,4 +1,4 @@
-import { CandidateInfo, Claim, InterviewReport, StructuredInterviewTurn } from '../agent';
+import { CandidateInfo, Claim, InterviewConfig, InterviewMode, InterviewReport, StructuredInterviewTurn } from '../agent';
 import { dbLocal } from './db_local';
 import { dbSupabase } from './db_supabase';
 
@@ -14,6 +14,14 @@ export interface InterviewSession {
   jobRoleContext: string;
   candidateInfo: CandidateInfo;
   claims: Claim[];
+
+  // Interview mode + per-session config. Optional for backward compatibility:
+  // legacy sessions (and rows created before the 20260804000003 migration)
+  // behave as mode='deep_dive' with an empty config.
+  mode?: InterviewMode;
+  interviewConfig?: InterviewConfig;
+  /** Resolved (clamped) hard limit in minutes — set by load-session for portal display. */
+  durationMin?: number;
   
   // Data accumulated during Candidate Interview
   transcript: StructuredInterviewTurn[];

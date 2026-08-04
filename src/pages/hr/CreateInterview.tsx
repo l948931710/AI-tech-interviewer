@@ -1,52 +1,69 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import SetupScreen from '../../components/SetupScreen';
-import { analyzeResume } from '../../agent';
 import { db } from '../../lib/db';
-import { ArrowLeft, CheckCircle, Copy, Mail, Loader2, Clock } from 'lucide-react';
+import { InterviewConfig, InterviewMode } from '../../agent/types';
+import { analyzeForMode, PlannerInputs } from '../../agent/planners';
+import { ArrowLeft, CheckCircle, Copy, Mail, Loader2, Clock, ExternalLink } from 'lucide-react';
 
 type SendStatus = 'IDLE' | 'SENDING' | 'SUCCESS' | 'ERROR';
+
+// Source-material noun for error / hint copy per mode.
+const MODE_SOURCE_NOUN: Record<InterviewMode, string> = {
+  deep_dive: 'resume',
+  ml_breadth: 'topic material',
+  behavioral: 'story material',
+  mlsd: 'design brief',
+};
 
 export default function CreateInterview() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [createdSessionId, setCreatedSessionId] = useState<string | null>(null);
   const [createdInviteToken, setCreatedInviteToken] = useState<string | null>(null);
+  const [createdMode, setCreatedMode] = useState<InterviewMode>('deep_dive');
+  const [createdLanguage, setCreatedLanguage] = useState<'zh-CN' | 'en-US'>('zh-CN');
   const [candidateEmail, setCandidateEmail] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [sendStatus, setSendStatus] = useState<SendStatus>('IDLE');
   const [sendError, setSendError] = useState<string | null>(null);
   const navigate = useNavigate();
 
-  const handleStart = async (resumeData: string | { inlineData: { data: string, mimeType: string } }, jd: string) => {
+  const handleStart = async (mode: InterviewMode, inputs: PlannerInputs, config: InterviewConfig) => {
     setIsAnalyzing(true);
     try {
-      const analysis = await analyzeResume(resumeData, jd);
-      
+      const analysis = await analyzeForMode(mode, inputs);
+
       if (analysis.prioritizedClaims.length === 0) {
-        throw new Error("No verifiable claims extracted from the resume.");
+        throw new Error(`No interviewable content extracted from the ${MODE_SOURCE_NOUN[mode]}.`);
       }
 
       // Instead of starting the interview, we save it to the DB
       const { id: sessionId, inviteToken } = await db.createSession({
-        jdText: jd,
+        jdText: inputs.jd || '',
         jobRoleContext: analysis.jobRoleContext,
         candidateInfo: analysis.candidateInfo,
-        claims: analysis.prioritizedClaims
+        claims: analysis.prioritizedClaims,
+        mode,
+        interviewConfig: config
       });
 
       setCreatedSessionId(sessionId);
       setCreatedInviteToken(inviteToken);
+      setCreatedMode(mode);
+      setCreatedLanguage(config.defaultLanguage || 'zh-CN');
       setCandidateEmail(analysis.candidateInfo?.email ?? null);
-    } catch (error) {
+    } catch (error: any) {
       console.error("Setup failed:", error);
-      alert("Failed to generate interview plan. Please check the console.");
+      alert(error?.message?.includes('migration')
+        ? error.message
+        : "Failed to generate interview plan. Please check the console.");
     } finally {
       setIsAnalyzing(false);
     }
   };
 
   const getInviteLink = () => {
-    return `${window.location.origin}/invite/${createdSessionId}?token=${createdInviteToken}`;
+    return `${window.location.origin}/invite/${createdSessionId}?token=${createdInviteToken}&lang=${createdLanguage}`;
   };
 
   const handleCopy = () => {
@@ -97,8 +114,8 @@ export default function CreateInterview() {
           
           <h1 className="text-4xl font-display font-bold text-white mb-4 tracking-tight">Interview Initialized</h1>
           <p className="text-white/60 max-w-md mb-10 text-[14px] font-light leading-relaxed">
-            The AI has successfully analyzed the resume and generated a personalized interview protocol. 
-            Send the secure access link below to the candidate.
+            The AI has successfully analyzed the {MODE_SOURCE_NOUN[createdMode]} and generated a personalized interview protocol.
+            Send the secure access link below to the candidate — or open it yourself for a self-run mock session.
           </p>
           
           <div className="glass-panel p-4 rounded-2xl border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.5)] flex items-center gap-4 mb-4 max-w-lg w-full relative overflow-hidden">
@@ -124,6 +141,17 @@ export default function CreateInterview() {
             <span>
               This secure link expires in 24 hours — regenerate a fresh one from the dashboard if needed. Generating a new link invalidates any previous one.
             </span>
+          </div>
+
+          {/* Solo quick-start: open the interview in a new tab immediately */}
+          <div className="max-w-lg w-full mb-4">
+            <button
+              onClick={() => window.open(getInviteLink(), '_blank', 'noopener')}
+              className="w-full flex items-center justify-center gap-2 aura-gradient text-background px-6 py-3 rounded-xl font-bold text-[13px] tracking-wider uppercase hover:opacity-90 transition-all shadow-[0_0_15px_rgba(198,242,78,0.2)]"
+            >
+              <ExternalLink size={16} />
+              Open Interview Now
+            </button>
           </div>
 
           {/* Send-to-candidate action; copy-to-clipboard above remains the fallback */}
@@ -154,7 +182,7 @@ export default function CreateInterview() {
               </p>
             ) : (
               <p className="text-white/40 text-[11px]">
-                No candidate email was found on the resume — use Copy to share the link manually.
+                No candidate email was found in the {MODE_SOURCE_NOUN[createdMode]} — use Copy to share the link manually.
               </p>
             )}
             {sendStatus === 'ERROR' && (

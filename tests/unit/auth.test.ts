@@ -496,3 +496,74 @@ describe('verifyAuth — Local Dev Bypass (C2 hardened)', () => {
     expect(result.error!.status).toBe(401);
   });
 });
+
+// ===========================================================================
+// 7. Login-free local mode — pseudo-HR identity (local stack only)
+//
+// With the insecure flag on, a request with NO session context mints a
+// pseudo-HR identity ONLY when the Supabase URL is a local stack. This is the
+// containment gate: a misconfigured flag on a cloud-pointing host yields
+// nothing, and production always refuses.
+// ===========================================================================
+describe('verifyAuth — pseudo-HR identity for login-free local mode', () => {
+  it('mints local-dev-hr when flag on + non-prod + LOCAL Supabase URL + no session header', async () => {
+    process.env.ALLOW_INSECURE_LOCAL_AUTH = 'true';
+    process.env.NODE_ENV = 'development';
+    delete process.env.VERCEL_ENV;
+    process.env.VITE_SUPABASE_URL = 'http://127.0.0.1:54321';
+
+    const result = await verifyAuth(makeRequest());
+
+    expect(result.error).toBeUndefined();
+    // Exact id matters: candidate context checks key off the 'candidate-' prefix.
+    expect(result.user!.id).toBe('local-dev-hr');
+  });
+
+  it('refuses pseudo-HR when the Supabase URL points at a CLOUD project', async () => {
+    process.env.ALLOW_INSECURE_LOCAL_AUTH = 'true';
+    process.env.NODE_ENV = 'development';
+    delete process.env.VERCEL_ENV;
+    process.env.VITE_SUPABASE_URL = 'https://mock.supabase.co';
+
+    const result = await verifyAuth(makeRequest());
+
+    expect(result.error).toBeDefined();
+    expect(result.error!.status).toBe(401);
+  });
+
+  it('refuses pseudo-HR in production even with a local URL', async () => {
+    process.env.ALLOW_INSECURE_LOCAL_AUTH = 'true';
+    process.env.NODE_ENV = 'production';
+    delete process.env.VERCEL_ENV;
+    process.env.VITE_SUPABASE_URL = 'http://127.0.0.1:54321';
+
+    const result = await verifyAuth(makeRequest());
+
+    expect(result.error).toBeDefined();
+    expect(result.error!.status).toBe(401);
+  });
+
+  it('session header still takes priority: candidate identity, not pseudo-HR', async () => {
+    process.env.ALLOW_INSECURE_LOCAL_AUTH = 'true';
+    process.env.NODE_ENV = 'development';
+    delete process.env.VERCEL_ENV;
+    process.env.VITE_SUPABASE_URL = 'http://127.0.0.1:54321';
+
+    const result = await verifyAuth(makeRequest({ 'X-Session-Id': 'sess-9' }));
+
+    expect(result.error).toBeUndefined();
+    expect(result.user!.id).toBe('candidate-sess-9');
+  });
+
+  it('a subdomain merely CONTAINING localhost does not pass the local-URL gate', async () => {
+    process.env.ALLOW_INSECURE_LOCAL_AUTH = 'true';
+    process.env.NODE_ENV = 'development';
+    delete process.env.VERCEL_ENV;
+    process.env.VITE_SUPABASE_URL = 'https://localhost.evil.example.com';
+
+    const result = await verifyAuth(makeRequest());
+
+    expect(result.error).toBeDefined();
+    expect(result.error!.status).toBe(401);
+  });
+});

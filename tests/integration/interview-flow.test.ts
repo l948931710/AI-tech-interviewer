@@ -349,3 +349,90 @@ describe('Integration — Transcript Restoration', () => {
     expect(mem1.getFlatHistory().length).toBe(mem2.getFlatHistory().length);
   });
 });
+
+// ===========================================================================
+// Integration: ML-breadth mode — topic claims through the same state machine
+// ===========================================================================
+describe('Integration — ml_breadth mode flow', () => {
+  const TOPIC_CLAIMS = [
+    {
+      id: 't1', topic: 'Self-Attention', claim: '能完整推导缩放点积注意力并解释每一步的作用',
+      experienceName: 'Transformers & Attention', sourceBullet: '', claimType: 'domain_knowledge' as const,
+      mustVerify: ['缩放因子 √d_k 的作用', 'softmax 归一化的意义'], niceToHave: [], evidenceHints: [],
+      rankingSignals: { relevanceToRole: 9, technicalImportance: 9, ambiguityRisk: 5, businessImpact: 5, interviewValue: 9 },
+      rationale: 'core topic',
+    },
+    {
+      id: 't2', topic: 'SFT vs RLHF', claim: '能说清 SFT 与 RLHF 的分工与局限',
+      experienceName: 'Post-Training', sourceBullet: '', claimType: 'domain_knowledge' as const,
+      mustVerify: ['SFT 的目标函数', 'reward model 的作用'], niceToHave: [], evidenceHints: [],
+      rankingSignals: { relevanceToRole: 8, technicalImportance: 8, ambiguityRisk: 5, businessImpact: 5, interviewValue: 8 },
+      rationale: 'core topic',
+    },
+  ];
+
+  it('a skipped topic transitions with topic wording and memory advances', async () => {
+    const { InterviewMemory } = await import('../../src/agent/memory');
+    const { detectNonAnswer } = await import('../../api/agent/decision-engine');
+
+    const mem = new InterviewMemory(TOPIC_CLAIMS as any, 'ML fundamentals screen');
+    mem.initializeIntroPhase('Welcome!', 'Hi.', 'q-intro');
+    mem.addTurnToCurrentClaim('推导一下 self-attention？', '不知道', 'main', 'q-1');
+
+    // Second consecutive non-answer on the topic → skip to the next TOPIC.
+    const result = detectNonAnswer('不清楚', {
+      consecutiveNonAnswers: 1,
+      isGracefulEnd: false,
+      nextClaim: mem.getNextClaim(),
+      consecutiveFailedClaims: mem.getConsecutiveFailedClaims(),
+      currentClaimMustVerify: mem.getCurrentClaim()!.mustVerify,
+      previouslyCoveredPoints: [],
+      language: 'zh-CN',
+      mode: 'ml_breadth',
+    });
+
+    expect(result).not.toBeNull();
+    expect(result!.decision).toBe('NEXT_CLAIM');
+    expect(result!.nextQuestion).toContain('下一个主题');
+    expect(result!.nextQuestion).toContain('Post-Training');
+    expect(result!.nextQuestion).not.toContain('另一段经历');
+
+    mem.updateLatestTurnEvaluation(result as any);
+    mem.determineStatusAndAdvance('NEXT_CLAIM');
+    expect(mem.getCurrentClaim()!.topic).toBe('SFT vs RLHF');
+  });
+
+  it('mlsd stage pacing: resolveInterviewConfig min=1 lets a strong stage advance immediately', async () => {
+    const { resolveInterviewConfig } = await import('../../api/agent/mode-config');
+    const { applyDecisionOverrides } = await import('../../api/agent/decision-engine');
+
+    const cfg = resolveInterviewConfig({ mode: 'mlsd', interview_config: { strictness: 'standard' } });
+    expect(cfg.minQuestionsPerClaim).toBe(1);
+
+    // One question asked, strong answer, LLM says NEXT_CLAIM — with min=1 the
+    // min-question floor must NOT override it back to FOLLOW_UP.
+    const parsed: Record<string, any> = {
+      answerStatus: 'answered', decision: 'NEXT_CLAIM',
+      nextQuestion: 'Next stage question?', spokenQuestion: 'Next stage question?',
+      decisionRationale: 'stage covered', coveredPoints: [], missingPoints: [],
+    };
+    const overridden = applyDecisionOverrides(parsed, {
+      question: 'Stage 1?',
+      repeatCountForCurrentQuestion: 0,
+      forceNextClaim: false,
+      consecutiveNonAnswers: 0,
+      totalQuestionsAskedForCurrentClaim: 1,
+      minQuestionsPerClaim: cfg.minQuestionsPerClaim,
+      followUpCountForCurrentClaim: 0,
+      maxFollowUpsPerClaim: cfg.maxFollowUpsPerClaim,
+      hardLimitFollowUps: cfg.hardLimitFollowUps,
+      nextClaim: TOPIC_CLAIMS[1] as any,
+      currentClaimMustVerify: [],
+      language: 'zh-CN',
+      mode: 'mlsd',
+    });
+
+    expect(overridden).toBe(false);
+    expect(parsed.decision).toBe('NEXT_CLAIM');
+  });
+});

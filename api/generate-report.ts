@@ -3,6 +3,12 @@ import { createClient } from "@supabase/supabase-js";
 import { jsonrepair } from "jsonrepair";
 import { logLLMUsage } from "./llm-logger";
 import { underRateLimit, tooManyRequestsResponse, LIMITS } from "./rate-limit";
+import { resolveInterviewConfig, modeReportFocus, reportLocalizationRule, selectClaimsOrdered, ENGINE_PROMPT_VERSION } from "./agent/mode-config";
+import { buildAnchoredRubric, computeOverallScore, DIMENSION_WEIGHTS, RUBRIC_VERSION } from "./agent/scoring";
+
+// Single source for the evaluator model — referenced by the LLM call, the
+// usage logs, and report.meta so an audit stamp can never desynchronize.
+const REPORT_MODEL = 'gemini-3.1-pro-preview';
 
 function generateUUID() {
   return crypto.randomUUID();
@@ -14,6 +20,22 @@ async function verifyAuth(req: Request): Promise<
   { user: { id: string; email?: string }; error?: never } |
   { user?: never; error: Response }
 > {
+  // Login-free local mode (mirrors api/api-auth.ts): server-only opt-in flag +
+  // non-production runtime + the Supabase URL must be a LOCAL stack. Report
+  // ownership stays safe downstream — loginless sessions have created_by=null,
+  // which the ownership check treats as the legacy no-owner case.
+  if (process.env.ALLOW_INSECURE_LOCAL_AUTH === 'true') {
+    const isProduction = process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
+    const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
+    const isLocalStack = /^https?:\/\/(127\.0\.0\.1|localhost|host\.docker\.internal)([:/]|$)/.test(url);
+    if (!isProduction && isLocalStack) {
+      return { user: { id: 'local-dev-hr' } };
+    }
+    if (isProduction) {
+      console.error('[Auth] SECURITY: ALLOW_INSECURE_LOCAL_AUTH is set in a production runtime — ignoring the local auth bypass. Unset it immediately.');
+    }
+  }
+
   const authHeader = req.headers.get('Authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return { error: new Response(JSON.stringify({ error: 'Unauthorized: Missing token' }), { status: 401, headers: { 'Content-Type': 'application/json' } }) };
@@ -203,11 +225,13 @@ export async function handleReportRequest(req: Request) {
 
     // Ownership verified above (C3 fix): only the session creator reaches this point.
 
-    // 2. Fetch claims
-    const { data: claimsData } = await supabaseAdmin
-      .from('session_claims')
-      .select('*')
-      .eq('session_id', sessionId);
+    // 2. Fetch claims. Ordering was previously unspecified (Postgres-arbitrary);
+    // the shared ordered read makes the report's claim listing deterministic and,
+    // for staged modes, matches the interview order.
+    const { data: claimsData } = await selectClaimsOrdered(supabaseAdmin, sessionId);
+
+    // Mode & config: legacy rows resolve to deep_dive + zh-CN report (today's behavior).
+    const reportModeCfg = resolveInterviewConfig(sessionData);
 
     const claims = (claimsData || []).map((row: any) => ({
       id: row.id,
@@ -278,9 +302,15 @@ INSTRUCTIONS:
 5. List specific strengths and weaknesses for the claim based on the candidate's answers.
 6. Provide 1-10 scores across the specified dimensions for the claim overall.
 7. Under each claim, nest the specific Q&A turns (turnEvaluations) that support your evaluation. To save generation space, ONLY output the matching 'turn_number' from the Transcript (as an integer in the 'turnNumber' field) along with brief notes on how that specific turn contributed to the evaluation.
-8. EVALUATION FAIRNESS RULE: Base your core score and verification status primarily on how well the candidate handled the standardized verification rounds (e.g. initial questions and necessary clarifications). Questions intended to DEEPEN or CHALLENGE should be treated as opportunities for bonus points or risk reduction, NOT as baseline penalties. A candidate should not be penalized simply because they faced more follow-up questions.
+8. EVALUATION FAIRNESS RULE: Base your core score and verification status primarily on how well the candidate handled the standardized verification rounds (e.g. initial questions and necessary clarifications). Questions intended to DEEPEN or CHALLENGE — or to apply advanced probes (counterfactuals, trade-off defenses, ownership attribution, evidence verification, failure-mode exploration) — should be treated as opportunities for bonus points or risk reduction, NOT as baseline penalties. A candidate should not be penalized simply because they faced more or harder follow-up questions.
 9. Finally, provide an overall recommendation, an overall score out of 100, a summary, strongest areas, riskFlags (overall), and suggested focus for the next round.
-10. **CRITICAL LOCALIZATION RULE**: All generated text MUST be in Chinese (zh-CN), EXCEPT for the enum values \`verificationStatus\`, \`riskLevel\`, and \`overallRecommendation\` which must strictly remain in English as defined below. Output \`summary\`, \`strongestAreas\`, \`riskFlags\`, \`suggestedNextRoundFocus\`, \`missingPoints\`, \`strengths\`, \`weaknesses\`, and \`notes\` entirely in Chinese.
+${reportLocalizationRule(reportModeCfg.reportLanguage)}
+11. For each claim, output "scoreJustifications": for the TWO lowest-scored and ONE highest-scored dimensions, quote the candidate VERBATIM from the transcript (max 25 words, keep the candidate's original language) and give a one-line rationale tying that quote to the rubric band. Use the exact dimension key names.
+12. For each claim, output "confidence" between 0 and 1: how sufficient the collected evidence is to score this claim at all (few turns, non-answers, or vague answers => low confidence). This is about evidence QUANTITY/QUALITY, not candidate skill.
+13. Output a top-level "uncertainties" array naming what could NOT be determined in this interview (empty array if none). Name the missing evidence precisely; do not speculate.
+14. The final overallScore is recomputed deterministically from your per-claim dimension scores after you respond; still provide your holistic overallScore as a fallback estimate.
+
+${buildAnchoredRubric()}
 
 RECOMMENDATION GUIDANCE (DO NOT TRANSLATE THESE KEYS):
 Use recommendation labels consistently:
@@ -295,7 +325,7 @@ OVERALL SCORE GUIDANCE:
 75-89 = solid and likely hireable
 60-74 = mixed signals / needs more verification
 40-59 = weak evidence / substantial gaps
-0-39 = poor interview signal`;
+0-39 = poor interview signal${modeReportFocus(reportModeCfg.mode)}`;
 
     // USER MESSAGE: All candidate-sourced data (untrusted)
     const userData = `Resume claims to evaluate against:
@@ -316,7 +346,7 @@ ${historyText}`;
     
     const resultStream: any = await Promise.race([
       ai.models.generateContentStream({
-      model: "gemini-3.1-pro-preview",
+      model: REPORT_MODEL,
       contents: userData,
       config: {
         systemInstruction: systemInstruction,
@@ -330,6 +360,7 @@ ${historyText}`;
             strongestAreas: { type: "ARRAY", items: { type: "STRING" } },
             riskFlags: { type: "ARRAY", items: { type: "STRING" } },
             suggestedNextRoundFocus: { type: "ARRAY", items: { type: "STRING" } },
+            uncertainties: { type: "ARRAY", items: { type: "STRING" }, description: "What could NOT be determined in this interview (empty if none)" },
             claimEvaluations: {
               type: "ARRAY",
               items: {
@@ -355,6 +386,20 @@ ${historyText}`;
                     },
                     required: ["relevance", "specificity", "technicalDepth", "ownership", "evidence", "clarity"]
                   },
+                  scoreJustifications: {
+                    type: "ARRAY",
+                    description: "Verbatim-quote justifications for the 2 lowest and 1 highest scored dimensions",
+                    items: {
+                      type: "OBJECT",
+                      properties: {
+                        dimension: { type: "STRING", description: "relevance, specificity, technicalDepth, ownership, evidence, or clarity" },
+                        quote: { type: "STRING", description: "Verbatim candidate quote, max 25 words, original language" },
+                        rationale: { type: "STRING", description: "One line tying the quote to the rubric band" }
+                      },
+                      required: ["dimension", "quote", "rationale"]
+                    }
+                  },
+                  confidence: { type: "NUMBER", description: "0-1: evidence sufficiency for scoring this claim" },
                   turnEvaluations: {
                     type: "ARRAY",
                     items: {
@@ -482,6 +527,27 @@ ${historyText}`;
             });
           }
 
+          // Deterministic overall score — MUST run after the zero-out above so
+          // failed claims drag the weighted mean down. Falls back to the LLM's
+          // holistic number when no scoreable evals exist (legacy behavior).
+          const computed = computeOverallScore(report.claimEvaluations, claims, reportModeCfg.mode);
+          if (computed) {
+            report.overallScore = computed.score;
+          }
+
+          // Audit stamp: everything needed to reconstruct how this evaluation
+          // was produced, embedded in the report jsonb (no migration needed).
+          report.meta = {
+            rubricVersion: RUBRIC_VERSION,
+            promptVersion: ENGINE_PROMPT_VERSION,
+            model: REPORT_MODEL,
+            mode: reportModeCfg.mode,
+            reportLanguage: reportModeCfg.reportLanguage,
+            weights: DIMENSION_WEIGHTS[reportModeCfg.mode],
+            scoreFormula: computed ? computed.formula : 'llm-holistic-fallback (no scoreable claim evaluations)',
+            generatedAt: new Date().toISOString(),
+          };
+
           // 7. Save report and mark session as COMPLETED — server-side
           const { error: updateError } = await supabaseAdmin
             .from('interview_sessions')
@@ -501,7 +567,7 @@ ${historyText}`;
           const estCompletionTokens = Math.ceil(accumulatedText.length / 4);
           logLLMUsage(getSupabaseAdmin(), {
             sessionId, requestId, endpoint: 'generate-report',
-            model: 'gemini-3.1-pro-preview', billingMode: 'text',
+            model: REPORT_MODEL, billingMode: 'text', promptVersion: ENGINE_PROMPT_VERSION,
             latencyMs: Date.now() - llmStartTime, success: true,
             promptTokenCount: estPromptTokens,
             responseTokenCount: estCompletionTokens,
@@ -521,7 +587,7 @@ ${historyText}`;
           // Log failed LLM usage
           logLLMUsage(getSupabaseAdmin(), {
             sessionId, requestId, endpoint: 'generate-report',
-            model: 'gemini-3.1-pro-preview', billingMode: 'text',
+            model: REPORT_MODEL, billingMode: 'text', promptVersion: ENGINE_PROMPT_VERSION,
             latencyMs: Date.now() - llmStartTime, success: false,
             errorCode: streamError.message || 'STREAM_ERROR'
           });

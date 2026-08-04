@@ -7,6 +7,7 @@ An intelligent, autonomous AI-driven technical interviewer that conducts deep-di
 ## 🌟 Key Features
 
 - **Automated Resume Parsing & Profiling:** Extracts verifiable technical claims from a resume and prioritizes them based on JD relevance and business impact.
+- **Four Interview Modes:** The claim state machine generalizes beyond resume deep-dives — `ml_breadth` (ML-theory phone screen quizzed topic by topic), `behavioral` (STAR probing over a story bank), and `mlsd` (verbal ML system design walked through six fixed stages: requirements → metrics → data → model → serving → monitoring), each with mode-specific prompts, transition phrasing, and report rubric. Per-session `interview_config` tunes duration (10–40 min, reaper-safe), follow-up strictness (lenient/standard/strict), and interview/report language; defaults reproduce the original deep-dive behavior byte-for-byte, so legacy sessions replay identically.
 - **Stateful Interview Engine:** Tracks the state of each "Claim" (verified, unverified, missing points) logically, not just conversationally.
 - **Adaptive Follow-Up Planning:** Analyzes candidate answers in real time to clarify gaps, challenge superficial answers, deepen technical scope, or advance to the next topic — with per-claim depth floors and caps so strong candidates move faster and weak answers get bounded probing.
 - **Voice-Native Architecture:** Optimized for low-latency TTS via sentence-level SSE streaming, so audio playback begins while the LLM is still generating. Bilingual (中文 / English) with barge-in interruption, staged silence escalation, a typed-answer fallback, and seamless reconnection.
@@ -171,7 +172,7 @@ A multi-layered **Vitest** framework, run on every push/PR by GitHub Actions (ty
    Optional knobs: `MAX_SESSION_COST_USD` (default 2), `MAX_SESSION_LLM_CALLS` (default 250), `VITE_USE_LOCAL_DB=true` for the browser-only local mode.
 
 3. **Database migrations:**
-   Apply the SQL in `supabase/migrations/` to your Supabase project (rate limiting + transcript idempotency).
+   Apply the SQL in `supabase/migrations/` to your Supabase project (rate limiting + transcript idempotency + interview modes). Note the deploy gate: `20260804000003_interview_modes.sql` must be applied **before** deploying code that creates non-deep-dive sessions — the read path falls back to the legacy ordering pre-migration, but new-mode session creation requires the columns.
 
 4. **Run the development server:**
    ```bash

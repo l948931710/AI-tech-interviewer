@@ -31,6 +31,14 @@ let sessionUpdateResult: { error: any };
 // Count the rate-limit RPC reports for the current window (<= limit ⇒ allowed).
 let rateLimitCount: number;
 
+// Records every .order() column per table so ordering contracts can be asserted
+// (the position-first claims read is otherwise not test-locked anywhere).
+let orderLog: { table: string; col: string }[];
+
+// When > 0, the next claims read resolves with an undefined-column error and
+// decrements — simulates the pre-migration window for the fallback re-query.
+let claimsReadFailuresRemaining: number;
+
 // Hoisted so the mock factory (which runs at import time, when the src/agent →
 // supabase.ts module chain calls createClient) can reference it without a TDZ error.
 const { mockSupabase } = vi.hoisted(() => ({ mockSupabase: {} as any }));
@@ -70,7 +78,10 @@ function setupMockSupabase() {
       chain._eqs[col] = val;
       return chain;
     });
-    chain.order = vi.fn(() => chain);
+    chain.order = vi.fn((col: string) => {
+      orderLog.push({ table, col });
+      return chain;
+    });
     chain.in = vi.fn(() => chain);
 
     chain.single = vi.fn(() => {
@@ -88,6 +99,10 @@ function setupMockSupabase() {
         return Promise.resolve({ data: dbState.transcripts, error: null }).then(resolve);
       }
       if (table === 'session_claims') {
+        if (claimsReadFailuresRemaining > 0) {
+          claimsReadFailuresRemaining--;
+          return Promise.resolve({ data: null, error: { code: '42703', message: 'column session_claims.position does not exist' } }).then(resolve);
+        }
         return Promise.resolve({ data: dbState.claims, error: null }).then(resolve);
       }
       return Promise.resolve({ data: [], error: null }).then(resolve);
@@ -159,6 +174,8 @@ beforeEach(() => {
   transcriptInsertResult = { error: null };
   sessionUpdateResult = { error: null };
   rateLimitCount = 1;
+  orderLog = [];
+  claimsReadFailuresRemaining = 0;
 
   setupMockSupabase();
 
@@ -330,5 +347,66 @@ describe('next-step — non-answer fast-path wiring', () => {
     const body = await res.json();
     expect(body.answerStatus).toBe('non_answer');
     expect(body.decision).toBe('FOLLOW_UP'); // first skip → gentle retry, same ladder as spoken non-answers
+  });
+});
+
+// ===========================================================================
+// 7. Claims ordering contract — position-first with legacy fallback
+// ===========================================================================
+describe('next-step — claims ordering (position-first + pre-migration fallback)', () => {
+  it('reads claims ordered by position, then experience_name, then id', async () => {
+    const res = await handler(makeRequest(INTRO_BODY), {});
+    expect(res.status).toBe(200);
+
+    const claimOrders = orderLog.filter(o => o.table === 'session_claims').map(o => o.col);
+    expect(claimOrders).toEqual(['position', 'experience_name', 'id']);
+  });
+
+  it('falls back to the legacy ORDER BY when the position column is missing', async () => {
+    claimsReadFailuresRemaining = 1; // first (position-ordered) claims read errors
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = await handler(makeRequest(INTRO_BODY), {});
+    warn.mockRestore();
+    expect(res.status).toBe(200); // the turn still succeeds
+
+    const claimOrders = orderLog.filter(o => o.table === 'session_claims').map(o => o.col);
+    expect(claimOrders).toEqual(['position', 'experience_name', 'id', 'experience_name', 'id']);
+  });
+});
+
+// ===========================================================================
+// 8. interview_config — duration reaches the hard-timeout guard
+// ===========================================================================
+describe('next-step — configured duration drives the server hard timeout', () => {
+  function technicalSessionStartedMinutesAgo(minutes: number, interviewConfig?: any) {
+    const startedAt = new Date(Date.now() - minutes * 60 * 1000).toISOString();
+    dbState.sessions['sess-1'] = {
+      ...dbState.sessions['sess-1'],
+      phase: 'technical',
+      started_at: startedAt,
+      created_at: startedAt,
+      ...(interviewConfig !== undefined ? { interview_config: interviewConfig } : {}),
+    };
+  }
+
+  const TECH_BODY = { ...INTRO_BODY, requestId: 'req-tech-1', answer: '不知道', question: 'Q1?', questionId: 'q-1' };
+
+  it('a 20-minute session is over at 25 minutes elapsed', async () => {
+    technicalSessionStartedMinutesAgo(25, { durationMin: 20 });
+    const res = await handler(makeRequest(TECH_BODY), {});
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.decision).toBe('END_INTERVIEW');
+    expect(body.decisionRationale).toBe('SERVER_HARD_TIMEOUT');
+  });
+
+  it('a default (legacy, no config) session is NOT over at 25 minutes elapsed', async () => {
+    technicalSessionStartedMinutesAgo(25);
+    const res = await handler(makeRequest(TECH_BODY), {});
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // Fast-path non-answer turn, not a timeout — proves the 40-minute default held.
+    expect(body.decisionRationale).not.toBe('SERVER_HARD_TIMEOUT');
+    expect(body.answerStatus).toBe('non_answer');
   });
 });

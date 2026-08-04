@@ -5,6 +5,14 @@ import { supabase } from '../../lib/supabase';
 
 export default function Login() {
   const navigate = useNavigate();
+
+  // Login-free local mode (dev-localdb.sh): skip the sign-in form entirely.
+  useEffect(() => {
+    if (import.meta.env.VITE_ALLOW_LOCAL_NOAUTH === 'true') {
+      navigate('/hr/dashboard', { replace: true });
+    }
+  }, [navigate]);
+
   const [showPassword, setShowPassword] = useState(false);
   const [employeeId, setEmployeeId] = useState('');
   const [password, setPassword] = useState('');

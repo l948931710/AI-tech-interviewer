@@ -6,6 +6,15 @@ import { supabase } from '../lib/supabase';
 const MAX_SESSION_AGE_MS = 8 * 60 * 60 * 1000;
 
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  // Login-free local mode: UI gate only. The flag is set exclusively by
+  // scripts/dev-localdb.sh at runtime (never present in any .env file), and
+  // real enforcement is server-side (ALLOW_INSECURE_LOCAL_AUTH + local-stack
+  // URL gate in api/api-auth.ts). Constant per process, so hook order below
+  // stays consistent.
+  if (import.meta.env.VITE_ALLOW_LOCAL_NOAUTH === 'true') {
+    return <>{children}</>;
+  }
+
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
 
   useEffect(() => {
