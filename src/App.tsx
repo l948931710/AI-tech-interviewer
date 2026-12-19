@@ -1,16 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Link } from 'react-router-dom';
-import Login from './pages/hr/Login';
-import Dashboard from './pages/hr/Dashboard';
-import CreateInterview from './pages/hr/CreateInterview';
-import ReportView from './pages/hr/ReportView';
-import UpdatePassword from './pages/hr/UpdatePassword';
-import InterviewPortal from './pages/candidate/InterviewPortal';
-import ThankYouScreen from './pages/candidate/ThankYouScreen';
 import { motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, ArrowUpRight, ShieldCheck, KeyRound } from 'lucide-react';
 
-import ProtectedRoute from './components/ProtectedRoute';
+const Login = React.lazy(() => import('./pages/hr/Login'));
+const Dashboard = React.lazy(() => import('./pages/hr/Dashboard'));
+const CreateInterview = React.lazy(() => import('./pages/hr/CreateInterview'));
+const ReportView = React.lazy(() => import('./pages/hr/ReportView'));
+const UpdatePassword = React.lazy(() => import('./pages/hr/UpdatePassword'));
+const InterviewPortal = React.lazy(() => import('./pages/candidate/InterviewPortal'));
+const ThankYouScreen = React.lazy(() => import('./pages/candidate/ThankYouScreen'));
+const ProtectedRoute = React.lazy(() => import('./components/ProtectedRoute'));
+const Practice = React.lazy(() => import('./practice/Practice'));
+
 
 // The product's signature motif — an abstract voice waveform, the same visual
 // language used throughout the interview UI. Lime = the live signal.
@@ -67,7 +69,7 @@ export default function App() {
     }
   };
 
-  if (hasApiKey === false) {
+  if (hasApiKey === false && !window.location.pathname.startsWith('/practice')) {
     return (
       <div className="min-h-[100dvh] bg-background text-white font-body flex flex-col items-center justify-center p-6 text-center relative overflow-hidden">
         <div className="absolute inset-0 z-0 pointer-events-none">
@@ -135,24 +137,23 @@ export default function App() {
           >
             <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.22em] text-white/50 mb-7">
               <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-              Autonomous technical interviews
+              AI mock interviews
             </div>
             <h1 className="font-display font-bold tracking-tight leading-[1.03] text-balance text-[2.5rem] md:text-5xl xl:text-[3.5rem] mb-6">
-              Every résumé claim,
+              Practice your next
               <br />
-              put to the <span className="text-primary">test.</span>
+              <span className="text-primary">interview.</span>
             </h1>
             <p className="text-lg text-white/60 leading-relaxed max-w-[40ch] mb-10">
-              AURA runs adaptive voice interviews that probe each claim, score the evidence,
-              and hand your team a decision-ready report.
+              Answer one question at a time, get specific feedback, and try again. Practice by voice or text at your own pace.
             </p>
 
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
               <Link
-                to="/hr"
+                to="/practice"
                 className="group inline-flex items-center gap-2.5 h-13 px-7 py-4 bg-primary text-background rounded-xl font-bold text-[13px] uppercase tracking-widest hover:bg-[#b6e63a] active:translate-y-px transition-all"
               >
-                Enter HR portal
+                Start practicing
                 <ArrowRight size={16} className="group-hover:translate-x-0.5 transition-transform" />
               </Link>
               <p className="text-[13px] text-white/45 leading-snug max-w-[24ch]">
@@ -170,9 +171,9 @@ export default function App() {
           >
             <div className="glass-panel rounded-3xl p-7 md:p-8 relative overflow-hidden edge-accent">
               <div className="flex items-center justify-between mb-5">
-                <span className="text-[11px] font-bold uppercase tracking-[0.2em] text-white/45">Live signal</span>
+                <span className="text-[11px] font-bold uppercase tracking-[0.2em] text-white/45">Interview focus</span>
                 <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-primary">
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" /> Recording
+                  <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" /> Preview
                 </span>
               </div>
 
@@ -181,7 +182,7 @@ export default function App() {
               </div>
 
               <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-white/45 mb-3">
-                Scored on
+                Practice areas
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 {['Relevance', 'Technical depth', 'Ownership', 'Evidence', 'Specificity', 'Clarity'].map((d) => (
@@ -213,9 +214,11 @@ export default function App() {
 
   return (
     <Router>
+      <React.Suspense fallback={<div role="status" className="p-8">Loading…</div>}>
       <Routes>
         {/* Core Entry */}
-        <Route path="/" element={<LandingPage />} />
+        <Route path="/" element={import.meta.env.PRACTICE_LOCAL ? <Navigate to="/practice" replace /> : <LandingPage />} />
+        <Route path="/practice" element={<Practice />} />
 
         {/* HR Portal */}
         <Route path="/hr" element={<Login />} />
@@ -231,6 +234,7 @@ export default function App() {
         {/* Fallback */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </React.Suspense>
     </Router>
   );
 }

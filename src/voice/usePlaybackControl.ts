@@ -243,13 +243,15 @@ export function usePlaybackControl(language: 'zh-CN' | 'en-US' = 'zh-CN') {
 
       } catch (e) {
         clearWatchdog();
-        console.error("Audio stream playback failed", e);
         if (settled) return;
+        if (myId !== playbackIdRef.current) return resolve();
+        console.error("Audio stream playback failed", e);
         if (isFirstChunk && myId === playbackIdRef.current) {
           settled = true;
           reject(e);
         } else {
           settled = true;
+          setPlaybackError('Audio was interrupted. You can still read the question.');
           resolve();
         }
       }

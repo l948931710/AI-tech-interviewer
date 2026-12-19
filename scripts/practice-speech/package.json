@@ -1,0 +1,7 @@
+{
+  "name": "aura-practice-speech",
+  "private": true,
+  "dependencies": {
+    "sherpa-onnx-node": "2.0.4"
+  }
+}

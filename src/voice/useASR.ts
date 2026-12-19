@@ -23,7 +23,7 @@ const MAX_AUTO_RESTARTS = 3;
 // (candidate paused, engine cycled) and reset the counter.
 const AUTO_RESTART_WINDOW_MS = 2000;
 
-function mapAsrError(error: string, isZh: boolean): AsrError | null {
+export function mapAsrError(error: string, isZh: boolean): AsrError | null {
   switch (error) {
     case 'no-speech':
       // Expected/benign; not surfaced as an error.

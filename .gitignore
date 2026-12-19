@@ -1,4 +1,5 @@
 node_modules/
+/scripts/practice-speech/model/
 build/
 dist/
 coverage/

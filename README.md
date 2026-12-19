@@ -1,8 +1,56 @@
-
-
 # AI Tech Interviewer
 
-An intelligent, autonomous AI-driven technical interviewer that conducts deep-dive technical interviews based on a candidate's resume and job description. Instead of simple Q&A, it employs a state-machine-controlled interviewing agent with long-term memory to probe for depth, challenge assumptions, and verify claims, concluding with a comprehensive evaluation report.
+AURA supports personal mock interviews and invite-based technical interviews. Personal practice gives the person answering direct feedback. The recruiter portal keeps its own interview plans, invite links, transcripts and evaluations.
+
+## Practice on your computer
+
+Use Node.js 22 and run the following from the project root.
+
+```bash
+npm ci
+npm run practice
+```
+
+Open [the practice room](http://127.0.0.1:3002/practice) or use the address Vite prints if that port is busy. No Supabase project, recruiter account, camera or API key is required for local practice.
+
+- **Start in English.** The default FDE screen includes English coaching. Choose **AI engineering · Agent systems** for technical practice. Both have a core set and six additional customer or production scenarios. Quick rounds cover three topics and full rounds cover six. There are also tracks for projects, behavior, ML fundamentals and ML system design.
+- **Bring your own résumé and JD.** Upload or paste the two documents separately. Preview the shared topic and check the extracted text. FDE, AI engineering and project rounds can draw on shared skills. **My questions** follows up to 12 lines in order, with no extra probes.
+- **Rehearse your introduction.** Core FDE and AI engineering interviews start with “Tell me a little about yourself” or a related question. **Opening question** lets you preview the question, choose a recognized job responsibility or skill, or jump straight to the project or agent design question. **Plan your introduction** shows a fill-in outline. The 60–90 seconds are a suggestion. The introduction counts as one of the three or six topics. Scenario sets, the linked case and custom questions keep their original order.
+- **Stay with one customer.** In either engineering track, select **Question set → One customer case · Parts desk**. Decisions about confirming a part and handing off an uncertain order can shape later questions. Other sets still cover independent topics.
+- **Choose how to answer.** By default, type or tap **Speak**, then **Stop mic** and edit. Submit with the button or Cmd/Ctrl + Enter. Silence never submits in manual mode. You can ask for a clarification, a hint, more time, a slower replay or permission to anonymize a story without spending an attempt.
+- **Practice hands-free.** When voice input is available, **Set up a hands-free mock** selects end-of-session feedback and aloud playback. **Start interview** opens the microphone, including during playback. Headphones help with echo. Say “That’s my answer” or “回答完毕” to submit, “That’s my question” to ask and “No more questions” to finish. Direct help requests are handled automatically. The optional six-second mode also sends eligible finalized text after quiet. Speech recognition can be wrong. Use manual mode if you want to review every submission.
+- **Review and repeat.** Choose feedback after each answer or at the end. Ask up to three ungraded questions in a fictional wrap-up. **English to rehearse** groups recurring edits and links to the original questions. Retry up to five total attempts per question. A corrected attempt retires that edit for the question. **Save notes** exports a text file. Verify suggestions against your own words.
+
+In an English round, use **Clarify question → 中文提示** for a one-time Chinese hint. The original question and browser dictation language stay in English. In hands-free mode, a request to stop or an ambiguous submission command can leave the draft for manual review. With Local AI and **At the end**, the next topic can open while feedback on the preceding follow-up finishes. The main question still waits for the interviewer's decision to follow up. The review labels built-in guidance when it replaces a model observation or next step.
+
+### Optional on-device dictation
+
+Run `npm run practice:voice` once and restart `npm run practice`. This installs [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and a checksum-verified [X-ASR](https://github.com/Gilgamesh-J/X-ASR) English and Chinese streaming model under `scripts/practice-speech/`. The download includes a 128 MiB model archive. Setup needs Node 22, a supported native package and `tar` with bzip2 support. The regular build works without this step.
+
+In a question, select **Enable hands-free · 6-second pause** or **Enable hands-free · voice command**. Allow microphone access if prompted. Browser recognition runs first when available. On a browser recognition network error, the app switches to the local decoder and keeps using it for subsequent turns until reload. Wait for **On-device dictation** before speaking. An interrupted partial answer stays editable and needs explicit reactivation. Switching tabs or reloading also requires reactivation.
+
+During on-device dictation, microphone audio goes to the loopback practice server, which transcribes it in memory. This step needs no API key. Browser speech services, interviewer playback and feedback have separate network behavior. Submitted text still follows your interviewer selection.
+
+### Interviewer options
+
+| Interviewer | Availability and data flow |
+| --- | --- |
+| Local AI | With Ollama running on this computer and `llama3.2:latest` installed, the local server selects it by default. To use another installed model, set `PRACTICE_OLLAMA_MODEL` to its exact local tag in `.env.local` and restart. The app never downloads models or switches your answers to the cloud automatically. |
+| Built-in practice guide | Available without a model or key. Includes self-review prompts, targeted FDE exercises and English phrase checks. |
+| Gemini 3.6 Flash | Select `gemini-3.6-flash` for text feedback and follow-ups. The browser handles playback. |
+| Gemini 4 Live | Select `gemini-4-live` for coaching through the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live-api/tools). Enable **Read questions aloud** for Gemini voice or use **Read aloud** as needed. Dictation uses browser recognition or the local fallback. |
+
+Both Gemini options send submitted answers and practice context to Google. Set `GEMINI_API_KEY` on the server and restart. Hosted practice also requires a signed-in Supabase account and the rate-limit migration. Candidate invite tokens cannot use it. API charges may apply. Each Live playback cache miss and each submitted answer that needs feedback opens a separate connection. Playback sends only the line to read. A completed reading of the current question can be replayed from memory at normal or slower speed. If the Live transcript appears to differ, follow the on-screen question. That reading is excluded from the cache.
+
+If feedback fails, the draft stays editable. Retry explicitly or use the guide once or for the rest of the round. When available, **Continue with Local AI** moves the rest of the interview to Ollama and browser playback. **Retry with Flash** keeps Live voice while changing feedback to Flash until you switch back. No automatic cloud retry runs after a failure or refresh.
+
+The browser reads text from searchable PDF, DOCX, UTF-8 TXT and Markdown files. Each file can contain up to 60,000 characters and be up to 10 MB, with a 50-page limit for PDFs. Scans need a text layer. Use **Review & edit** to check formatting and remove personal details before starting. Only extracted text is used. Each AI request shares 10,000 characters across the résumé, job description and extra notes. Longer inputs contribute excerpts from their beginning and end. A local model may receive shorter excerpts so that the current answer fits.
+
+The app keeps the current session, extracted text, notes and draft in this tab’s `sessionStorage` for refresh recovery. **Clear session** removes the tab copy. **New interview** clears the answers but carries the settings and materials to setup. Exported files remain on your device. **Save practice focus** optionally keeps only a random round ID and focus categories for up to eight rounds in this browser. Use **Forget history** in setup to remove them.
+
+Practice does not write to HR tables or save microphone recordings. Your browser may use external speech services for dictation and playback. Choose typed answers with playback off to avoid those services. Switching tabs stops dictation and pauses the question timer. Reloading never starts the microphone or replays audio automatically.
+
+Keep the dedicated practice server on loopback. The ordinary hosted route is `/practice`. The invite and recruiter flow below has its own server-backed state machine. See the [practice walkthrough and UX findings](docs/PRACTICE_UX.md), [end-to-end tests](docs/PRACTICE_E2E.md) and [engineering review](docs/PRACTICE_REVIEW.md) for evidence and limits.
 
 ## 🌟 Key Features
 
@@ -152,9 +200,9 @@ A multi-layered **Vitest** framework, run on every push/PR by GitHub Actions (ty
 
 ---
 
-## 🚀 Run Locally
+## 🚀 Run the recruiter and invite flow locally
 
-**Prerequisites:** Node.js (v18+)
+**Prerequisites:** Node.js 22 recommended
 
 1. **Install dependencies:**
    ```bash
