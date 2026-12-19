@@ -281,11 +281,20 @@ export class InterviewMemory {
         currentState.repeatCount++;
       }
       
+      // Include the deciding answer in the evidence before classifying a
+      // claim. In one-question modes this may be its only evidence.
+      if (evaluation.coveredPoints) {
+        currentState.coveredPoints = Array.from(new Set([...currentState.coveredPoints, ...evaluation.coveredPoints]));
+      }
+      if (evaluation.missingPoints) {
+        currentState.missingPoints = evaluation.missingPoints;
+      }
+
       if (evaluation.decision === 'NEXT_CLAIM' || evaluation.decision === 'END_INTERVIEW') {
         currentState.isCompleted = true;
         
         // If it was skipped due to non_answer, or otherwise aborted early
-        if (evaluation.answerStatus === 'non_answer' || (currentState.missingPoints.length === currentState.claim.mustVerify.length && currentState.claim.mustVerify.length > 0)) {
+        if (evaluation.answerStatus === 'non_answer' || (currentState.coveredPoints.length === 0 && currentState.missingPoints.length === currentState.claim.mustVerify.length && currentState.claim.mustVerify.length > 0)) {
           currentState.isSkipped = true;
           this.failedClaimsCount++;
           this.consecutiveFailedClaims++;
@@ -299,12 +308,6 @@ export class InterviewMemory {
         this.isInterviewEnded = true;
       }
       
-      if (evaluation.coveredPoints) {
-        currentState.coveredPoints = Array.from(new Set([...currentState.coveredPoints, ...evaluation.coveredPoints]));
-      }
-      if (evaluation.missingPoints) {
-        currentState.missingPoints = evaluation.missingPoints;
-      }
     }
   }
 
@@ -368,12 +371,10 @@ export class InterviewMemory {
       return { answerStatus: null, missingPoints: [], coveredPoints: [] };
     }
     
-    // answerStatus still dynamically checked from the 2nd to last turn, because it's contextual to the specific interaction
-    let answerStatus = null;
-    if (currentState.turns.length > 1) {
-      const prevTurn = currentState.turns[currentState.turns.length - 2];
-      answerStatus = prevTurn.evaluation?.answerStatus || null;
-    }
+    // Replay ends on an evaluated turn. The in-browser engine can also
+    // have a pending, unevaluated answer at the end of the same array.
+    const last = currentState.turns.at(-1);
+    const answerStatus = (last?.evaluation ?? currentState.turns.at(-2)?.evaluation)?.answerStatus ?? null;
 
     return {
       answerStatus,

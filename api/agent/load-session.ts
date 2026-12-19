@@ -54,14 +54,19 @@ export default async function handler(req: Request) {
   }
 
   // Fetch claims (position-first ordering with legacy fallback)
-  const { data: claimsData } = await selectClaimsOrdered(supabaseAdmin, sessionId);
+  const { data: claimsData, error: claimsError } = await selectClaimsOrdered(supabaseAdmin, sessionId);
 
   // Fetch transcript
-  const { data: transcriptData } = await supabaseAdmin
+  const { data: transcriptData, error: transcriptError } = await supabaseAdmin
     .from('session_transcripts')
     .select('*')
     .eq('session_id', sessionId)
     .order('timestamp', { ascending: true });
+
+  if (claimsError || transcriptError || !Array.isArray(transcriptData)) {
+    return Response.json({ error: 'Unable to restore interview' }, { status: 503 });
+  }
+  const last = transcriptData.at(-1);
 
   // 4. Shape the response (same format as db_supabase.getSession)
   const claims = (claimsData || []).map((row: any) => ({
@@ -101,6 +106,8 @@ export default async function handler(req: Request) {
   const session = {
     id: sessionData.id,
     createdAt: new Date(sessionData.created_at).getTime(),
+    startedAt: sessionData.started_at ? new Date(sessionData.started_at).getTime() : null,
+    pendingQuestion: last?.decision === 'END_INTERVIEW' ? null : last?.next_question || null,
     status: sessionData.status,
     jdText: sessionData.jd_text,
     jobRoleContext: sessionData.job_role_context,

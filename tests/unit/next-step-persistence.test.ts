@@ -61,6 +61,7 @@ vi.mock('@google/genai', () => ({
 const ORIGINAL_ENV = process.env;
 
 import handler from '../../api/agent/next-step';
+import loadSession from '../../api/agent/load-session';
 import { verifyAuth } from '../../api/api-auth';
 
 const mockedVerifyAuth = vi.mocked(verifyAuth);
@@ -408,5 +409,55 @@ describe('next-step — configured duration drives the server hard timeout', () 
     // Fast-path non-answer turn, not a timeout — proves the 40-minute default held.
     expect(body.decisionRationale).not.toBe('SERVER_HARD_TIMEOUT');
     expect(body.answerStatus).toBe('non_answer');
+  });
+});
+
+describe('recovery across partial commits', () => {
+  it('returns the pending question, original start and a closed state on reconnect', async () => {
+    await handler(makeRequest(INTRO_BODY), {});
+    const restored = await (await loadSession(makeRequest(INTRO_BODY))).json();
+    expect(restored.pendingQuestion).toBe(dbState.sessions['sess-1'].first_question);
+    expect(restored.pendingQuestion).not.toBe(INTRO_BODY.question);
+    expect(restored.startedAt).toBe(Date.parse(dbState.sessions['sess-1'].started_at));
+    dbState.transcripts.push({ decision: 'END_INTERVIEW', next_question: 'Thanks.' });
+    const ended = await (await loadSession(makeRequest(INTRO_BODY))).json();
+    expect(ended.pendingQuestion).toBeNull();
+  });
+
+  it('repairs an intro phase update on replay before accepting a new answer', async () => {
+    sessionUpdateResult = { error: { message: 'Interrupted' } };
+    expect((await handler(makeRequest(INTRO_BODY), {})).status).toBe(503);
+    expect((await handler(makeRequest(INTRO_BODY), {})).status).toBe(503);
+    sessionUpdateResult = { error: null };
+    const replay = await handler(makeRequest(INTRO_BODY), {});
+    expect((await replay.json()).nextQuestion).toBe(dbState.sessions['sess-1'].first_question);
+    expect(dbState.sessions['sess-1'].phase).toBe('technical');
+    expect(dbState.transcripts).toHaveLength(1);
+    const answer = await handler(makeRequest({ ...INTRO_BODY, requestId: 'r2', answer: 'Pass' }), {});
+    expect((await answer.json()).decision).toBe('FOLLOW_UP');
+  });
+
+  it('replays a committed turn before the budget guard and repairs a failed closing update', async () => {
+    const session = dbState.sessions['sess-1'];
+    session.phase = 'technical';
+    const body = { ...INTRO_BODY, answer: 'Pass' };
+    const first = await handler(makeRequest(body), {});
+    session.estimated_total_cost = 5;
+    const replay = await handler(makeRequest(body), {});
+    expect((await replay.json()).nextQuestion).toBe((await first.json()).nextQuestion);
+    expect(session.status).toBe('IN_PROGRESS');
+    sessionUpdateResult = { error: { message: 'Interrupted' } };
+    const last = { ...body, requestId: 'r2' };
+    expect((await handler(makeRequest(last), {})).status).toBe(503);
+    sessionUpdateResult = { error: null };
+    expect((await (await handler(makeRequest(last), {})).json()).decision).toBe('END_INTERVIEW');
+    expect(session.status).toBe('INTERVIEW_ENDED');
+    expect(dbState.transcripts).toHaveLength(2);
+  });
+
+  it('does not reset the interview when claims cannot be restored', async () => {
+    claimsReadFailuresRemaining = 2;
+    expect((await handler(makeRequest(INTRO_BODY), {})).status).toBe(503);
+    expect(dbState.transcripts).toHaveLength(0);
   });
 });

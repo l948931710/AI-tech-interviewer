@@ -298,8 +298,6 @@ describe('InterviewMemory — Counter Tracking', () => {
     expect(mem.getFailedClaimsCount()).toBe(1);
 
     // Pass claim B: first reduce missingPoints via a follow-up, then NEXT_CLAIM.
-    // The failure check in updateLatestTurnEvaluation uses missingPoints state
-    // BEFORE the current eval updates it, so we need a prior turn to reduce it.
     mem.addTurnToCurrentClaim('Q2', 'Detailed answer about recommendation engine...', 'main', 'q-2');
     mem.updateLatestTurnEvaluation(makeEval({
       decision: 'FOLLOW_UP',
@@ -316,8 +314,6 @@ describe('InterviewMemory — Counter Tracking', () => {
     }));
     mem.determineStatusAndAdvance('NEXT_CLAIM');
 
-    // Now missingPoints was [1 item] at check time, which != mustVerify.length (3)
-    // AND answerStatus is 'answered', so consecutiveFailedClaims resets
     expect(mem.getConsecutiveFailedClaims()).toBe(0); // reset
     expect(mem.getFailedClaimsCount()).toBe(1); // cumulative stays
   });
@@ -478,4 +474,16 @@ describe('InterviewMemory — getFlatHistory', () => {
     expect(flat[1].turnType).toBe('main');
     expect(flat[4].turnType).toBe('main'); // Second claim's main question
   });
+});
+
+it('counts the final answer before marking a one-question topic as skipped', () => {
+  const mem = new InterviewMemory(THREE_CLAIMS, TEST_JD);
+  mem.initializeIntroPhase('Welcome', 'Hi', 'q-intro');
+  mem.addTurnToCurrentClaim('How?', 'A clear example.', 'main', 'q-1');
+  mem.updateLatestTurnEvaluation(makeEval({
+    answerStatus: 'answered', decision: 'NEXT_CLAIM', coveredPoints: CLAIM_A.mustVerify,
+  }));
+  expect(mem.getPreviousTurnContext().answerStatus).toBe('answered');
+  expect(mem.getFailedClaimsCount()).toBe(0);
+  expect(mem.getCurrentClaimState()?.isSkipped).toBe(false);
 });

@@ -805,3 +805,22 @@ describe('buildFollowUpTaxonomy — probe shapes', () => {
     expect(rules).not.toContain('Probe Taxonomy');
   });
 });
+
+describe('repeat and advancement guarantees', () => {
+  it('rephrases instead of accepting a second model-requested repeat', () => {
+    const parsed = makeParsed({ answerStatus: 'clarification_request', decision: 'REPEAT_QUESTION' });
+    expect(applyDecisionOverrides(parsed, makeOverrideCtx({ repeatCountForCurrentQuestion: 1 }))).toBe(true);
+    expect(parsed.decision).toBe('FOLLOW_UP');
+  });
+  it('enforces the time budget even on a clarification request', () => {
+    const parsed = makeParsed({ answerStatus: 'clarification_request', decision: 'REPEAT_QUESTION' });
+    applyDecisionOverrides(parsed, makeOverrideCtx({ forceNextClaim: true, nextClaim: null }));
+    expect(parsed.decision).toBe('END_INTERVIEW');
+  });
+  it('keeps interviewing when the model tries to end with topics outstanding', () => {
+    const parsed = makeParsed({ decision: 'END_INTERVIEW' });
+    applyDecisionOverrides(parsed, makeOverrideCtx());
+    expect(parsed.decision).toBe('NEXT_CLAIM');
+    expect(parsed.nextQuestion).toContain(CLAIM_B.experienceName);
+  });
+});

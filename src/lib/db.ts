@@ -7,6 +7,8 @@ export type InterviewStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'NOT_FIN
 export interface InterviewSession {
   id: string;
   createdAt: number;
+  startedAt?: number | null;
+  pendingQuestion?: string | null;
   status: InterviewStatus;
   
   // Data from Setup (HR)

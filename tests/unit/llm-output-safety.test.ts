@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyDecisionOverrides, OverrideContext } from '../../api/agent/decision-engine';
+import { isTurnDecision, applyDecisionOverrides, OverrideContext } from '../../api/agent/decision-engine';
 import { CLAIM_A, CLAIM_B } from '../fixtures/claims';
 import {
   VALID_RESPONSE,
@@ -119,10 +119,10 @@ describe('LLM Output Safety — Invalid Enums', () => {
   it('handles invalid decision enum ("SKIP") without crashing', () => {
     const parsed: any = { ...INVALID_DECISION_ENUM };
     const ctx = makeOverrideCtx();
-    // "SKIP" won't match any override condition (they check for specific values)
-    // so it passes through. The handler should sanitize this downstream.
+    // The handler must reject it before the decision engine runs.
+    expect(isTurnDecision(parsed)).toBe(false);
     expect(() => applyDecisionOverrides(parsed, ctx)).not.toThrow();
-    // decision stays as "SKIP" since no override matched
+    // The override function alone does not validate the protocol.
     expect(parsed.decision).toBe('SKIP');
   });
 
@@ -221,4 +221,12 @@ describe('LLM Output Safety — Hallucinated Points', () => {
     expect(parsed.missingPoints).not.toContain('Service decomposition strategy');
     expect(parsed.missingPoints).toContain('Team size and scope');
   });
+});
+
+it('accepts only complete model turns before persistence', () => {
+  expect(isTurnDecision(VALID_RESPONSE)).toBe(true);
+  for (const invalid of [null, INVALID_ANSWER_STATUS, INVALID_DECISION_ENUM, MISSING_DECISION,
+      EMPTY_STRINGS, MISSING_SPOKEN_QUESTION, { ...VALID_RESPONSE, coveredPoints: 'spoofed' }]) {
+    expect(isTurnDecision(invalid)).toBe(false);
+  }
 });

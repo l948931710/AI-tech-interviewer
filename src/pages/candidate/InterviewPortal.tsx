@@ -327,6 +327,13 @@ export default function InterviewPortal() {
   // suppresses the silent-turn TTS fallback (they chose not to listen).
   const bargedInRef = useRef(false);
 
+  // Barge-in re-opens the mic mid-playback (useInterruptionHandling), which only
+  // works when the browser cancels the echo of our own TTS. ASR runs on the Web
+  // Speech API, so the page cannot set echoCancellation on that capture — on
+  // speakers the AI reliably interrupts itself ~2.4s into every question.
+  // `?bargein=0` opts out: the mic then stays closed for all AI speech.
+  const bargeInDisabled = searchParams.get('bargein') === '0';
+
   const handleBargeIn = useCallback(() => {
     bargedInRef.current = true;
     stopAudio();
@@ -423,7 +430,8 @@ export default function InterviewPortal() {
       showPortalError('not-found');
       return;
     }
-    if (loadSession.status === 'COMPLETED') {
+    if (['COMPLETED', 'INTERVIEW_ENDED', 'GENERATING'].includes(loadSession.status) ||
+        loadSession.transcript?.at(-1)?.decision === 'END_INTERVIEW') {
       goThankYou('submitted');
       return;
     }
@@ -444,9 +452,10 @@ export default function InterviewPortal() {
 
       const turns = loadSession.transcript as any[];
       const hasTechnical = turns.some((t) => t.turnType && t.turnType !== 'intro');
-      setResumePhase(hasTechnical ? 'TECHNICAL' : 'INTRO');
-      // Restore & re-speak the most recent question we have a record of.
-      const lastQ = turns[turns.length - 1]?.question || '';
+      setResumePhase(hasTechnical || loadSession.pendingQuestion ? 'TECHNICAL' : 'INTRO');
+      // Each row pairs an answered question with the pending next question.
+      // Older locally saved rows lack the latter.
+      const lastQ = loadSession.pendingQuestion || turns[turns.length - 1]?.question || '';
       setResumeQuestion(lastQ);
       setAppState('RECONNECTING');
     } else {
@@ -920,7 +929,7 @@ export default function InterviewPortal() {
     setCurrentQuestionId(crypto.randomUUID());
     setCurrentRequestId(crypto.randomUUID());
     setCurrentQuestion(resumeSpeech);
-    setSessionStartTime(Date.now() - elapsedBase);
+    setSessionStartTime(session.startedAt || Date.now() - elapsedBase);
     setAppState('INTERVIEWING');
     setResumeLoading(false);
 
@@ -1051,7 +1060,7 @@ export default function InterviewPortal() {
           {resumeQuestion && (
             <div className="w-full mt-4 mb-6 px-4 py-3 rounded-xl bg-white/5 border border-white/10 text-left">
               <div className="text-[10px] font-bold uppercase tracking-widest text-primary/70 mb-1">
-                {isZh ? '上一个问题' : 'Last question'}
+                {isZh ? '当前问题' : 'Current question'}
               </div>
               <p className="text-sm text-white/85 leading-relaxed">{resumeQuestion}</p>
             </div>
@@ -1404,7 +1413,7 @@ export default function InterviewPortal() {
           isReminderSpeaking={isReminderSpeaking}
           onAnswerSubmit={handleAnswerSubmit}
           onSilenceTimeout={handleSilenceTimeout}
-          onBargeIn={handleBargeIn}
+          onBargeIn={bargeInDisabled ? undefined : handleBargeIn}
           onEndSession={handleEndSession}
           onEvaluatingRetry={handleEvaluatingRetry}
           onReplayQuestion={handleReplayQuestion}

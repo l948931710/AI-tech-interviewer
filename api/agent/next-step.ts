@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { verifyAuth } from "../api-auth";
 import { logLLMUsage, extractUsageMetadata } from "../llm-logger";
 import { underRateLimit, tooManyRequestsResponse, isSessionOverBudget, LIMITS } from "../rate-limit";
-import { detectNonAnswer, applyDecisionOverrides, buildDecisionRules, buildFollowUpTaxonomy } from "./decision-engine";
+import { isTurnDecision, detectNonAnswer, applyDecisionOverrides, buildDecisionRules, buildFollowUpTaxonomy } from "./decision-engine";
 import { resolveInterviewConfig, modePersonaLine, selectClaimsOrdered, ENGINE_PROMPT_VERSION } from "./mode-config";
 import { InterviewMemory, Claim } from "../../src/agent";
 
@@ -53,8 +53,12 @@ export default async function handler(req: Request, ctx: any) {
     // C1 fix: a stable requestId is the ONLY idempotency key. A missing/blank one would
     // insert a NULL request_id row that can never be deduped, so reject it up front rather
     // than silently persisting an un-idempotent turn.
-    if (!requestId || typeof requestId !== 'string') {
+    if (typeof requestId !== 'string' || !requestId.trim()) {
       return new Response(JSON.stringify({ error: "Missing requestId" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+
+    if (typeof question !== 'string' || !question.trim() || !['en-US', 'zh-CN'].includes(language)) {
+      return Response.json({ error: 'Invalid question or language' }, { status: 400 });
     }
 
     const supabaseAdmin = getSupabaseAdmin();
@@ -78,6 +82,39 @@ export default async function handler(req: Request, ctx: any) {
     if (sessionError || !sessionData) {
       return new Response(JSON.stringify({ error: "Session not found" }), { status: 404 });
     }
+
+    // Never rebuild state from a failed read or restart a completed interview.
+    if (transcriptResult.error || !Array.isArray(transcriptData)) {
+      return Response.json({ error: 'Unable to restore transcript' }, { status: 503 });
+    }
+    if (sessionData.phase === 'intro' && transcriptData.some((t: any) => t.turn_type === 'intro')) {
+      // The turn was committed but advancing the phase failed. Repair it
+      // before serving a cached response or accepting the next answer.
+      const { error } = await supabaseAdmin.from('interview_sessions').update({ phase: 'technical' }).eq('id', sessionId);
+      if (error) return Response.json({ error: 'Failed to restore phase' }, { status: 503 });
+      sessionData.phase = 'technical';
+    }
+    const prior = transcriptData.find((t: any) => t.request_id === requestId);
+    const last = transcriptData.at(-1);
+    if (prior || last?.decision === 'END_INTERVIEW') {
+      const row = prior || last;
+      if (row.decision === 'END_INTERVIEW' && sessionData.status === 'IN_PROGRESS') {
+        const { error } = await supabaseAdmin.from('interview_sessions')
+          .update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
+        if (error) return Response.json({ error: 'Failed to restore completion' }, { status: 503 });
+      }
+      return Response.json({
+        spokenQuestion: row.next_question, nextQuestion: row.next_question,
+        decision: row.decision, answerStatus: row.answer_status,
+        coveredPoints: row.covered_points || [], missingPoints: row.missing_points || [],
+        decisionRationale: '[Idempotency] Returned cached turn.',
+        transcript: restoreTurns(transcriptData),
+      });
+    }
+    if (sessionData.status !== 'IN_PROGRESS') {
+      return Response.json({ error: 'Interview is not active' }, { status: 409 });
+    }
+    if (claimsResult.error) return Response.json({ error: 'Unable to restore plan' }, { status: 503 });
 
     const claims: Claim[] = (claimsData || []).map((row: any) => ({
       id: row.id,
@@ -105,41 +142,29 @@ export default async function handler(req: Request, ctx: any) {
   }
 }
 
+function restoreTurns(transcriptData: any[]) {
+  return transcriptData.map((row: any) => ({
+    requestId: row.request_id,
+    questionId: row.question_id,
+    timestamp: new Date(row.timestamp).getTime().toString(),
+    question: row.question,
+    answer: row.answer,
+    claimId: row.claim_id,
+    claimText: row.claim_text,
+    experienceName: row.experience_name,
+    turnType: row.turn_type,
+    answerStatus: row.answer_status,
+    decision: row.decision,
+    coveredPoints: row.covered_points || [],
+    missingPoints: row.missing_points || []
+  }));
+}
+
 async function handleIntroTurn(sessionId: string, answer: string, question: string, questionId: string, requestId: string, sessionData: any, supabaseAdmin: any, ctx: any) {
   const firstQuestion = sessionData.first_question;
   
   if (!firstQuestion) {
     return new Response(JSON.stringify({ error: "No first question pre-computed" }), { status: 500 });
-  }
-
-  if (requestId) {
-    const { data: existingTurn } = await supabaseAdmin.from('session_transcripts').select('*').eq('session_id', sessionId).eq('request_id', requestId).single();
-    if (existingTurn) {
-        return new Response(JSON.stringify({
-            spokenQuestion: existingTurn.next_question,
-            nextQuestion: existingTurn.next_question,
-            answerStatus: existingTurn.answer_status,
-            decision: existingTurn.decision,
-            followUpIntent: '',
-            decisionRationale: 'Reconstructed from existing intro turn.',
-            coveredPoints: [],
-            missingPoints: [],
-            transcript: [
-              {
-                requestId: existingTurn.request_id,
-                questionId: existingTurn.question_id,
-                timestamp: new Date(existingTurn.timestamp).getTime().toString(),
-                question: existingTurn.question,
-                answer: existingTurn.answer,
-                turnType: existingTurn.turn_type,
-                answerStatus: existingTurn.answer_status,
-                decision: existingTurn.decision,
-                coveredPoints: [],
-                missingPoints: []
-              }
-            ]
-        }), { status: 200, headers: { "Content-Type": "application/json" } });
-    }
   }
 
   // C1 fix: persist the intro turn + phase transition DURABLY before responding.
@@ -208,88 +233,30 @@ async function handleTechnicalTurn(sessionId: string, answer: string, question: 
   const startTimeMs = sessionData.started_at ? new Date(sessionData.started_at).getTime() : new Date(sessionData.created_at).getTime();
   const elapsedMs = Date.now() - startTimeMs;
   const HARD_LIMIT_MS = modeCfg.hardMs;
-  if (elapsedMs > HARD_LIMIT_MS) {
-    const endMsg = language === 'zh-CN' ? "我们的面试时间已经结束了。感谢您的参与，再见。" : "Our interview time has concluded. Thank you, goodbye.";
-    
-    // C1 fix: persist the closing turn durably (await, carrying requestId for idempotency).
-    // This path is terminal — the client navigates away regardless — so a persist failure is
-    // logged but non-fatal; the reaper backstops any session left un-finalized.
-    try {
-      const { error: insertError } = await supabaseAdmin.from('session_transcripts').insert({
-        session_id: sessionId, request_id: requestId, question_id: questionId, question, answer, turn_type: 'closing',
-        answer_status: 'answered', decision: 'END_INTERVIEW', next_question: endMsg
-      });
-      if (insertError && insertError.code !== '23505') throw insertError;
-      await supabaseAdmin.from('interview_sessions').update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
-    } catch (e: any) {
-      console.error("[Next-Step] Timeout persist failed (non-fatal):", e?.message || e);
+  const timedOut = elapsedMs >= HARD_LIMIT_MS;
+  if (timedOut || isSessionOverBudget(sessionData)) {
+    const endMsg = timedOut
+      ? (language === 'zh-CN' ? '我们的面试时间已经结束了。感谢您的参与，再见。' : 'Our interview time has concluded. Thank you, goodbye.')
+      : (language === 'zh-CN' ? '我们的面试到这里就结束了。感谢您的参与，再见。' : 'That concludes our interview. Thank you for your time, goodbye.');
+    const { error: insertError } = await supabaseAdmin.from('session_transcripts').insert({
+      session_id: sessionId, request_id: requestId, question_id: questionId, question, answer,
+      turn_type: 'closing', answer_status: 'answered', decision: 'END_INTERVIEW', next_question: endMsg,
+    });
+    if (insertError && insertError.code !== '23505') {
+      return Response.json({ error: 'Failed to persist closing turn' }, { status: 503 });
     }
-
-    return new Response(JSON.stringify({
+    const { error } = await supabaseAdmin.from('interview_sessions')
+      .update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
+    if (error) return Response.json({ error: 'Failed to close interview' }, { status: 503 });
+    return Response.json({
       spokenQuestion: endMsg, nextQuestion: endMsg, answerStatus: 'answered', decision: 'END_INTERVIEW',
-      followUpIntent: '', decisionRationale: 'SERVER_HARD_TIMEOUT', coveredPoints: [], missingPoints: []
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
-  }
-
-  // C4 fix: hard per-session cost ceiling. If this interview has blown its budget
-  // (abuse or a runaway loop), end it gracefully rather than keep billing — mirrors
-  // the 40-minute timeout path. isSessionOverBudget() also emits a structured
-  // billing-anomaly log line for log-based alerting.
-  if (isSessionOverBudget(sessionData)) {
-    const endMsg = language === 'zh-CN' ? "我们的面试到这里就结束了。感谢您的参与，再见。" : "That concludes our interview. Thank you for your time, goodbye.";
-    try {
-      const { error: insertError } = await supabaseAdmin.from('session_transcripts').insert({
-        session_id: sessionId, request_id: requestId, question_id: questionId, question, answer, turn_type: 'closing',
-        answer_status: 'answered', decision: 'END_INTERVIEW', next_question: endMsg
-      });
-      if (insertError && insertError.code !== '23505') throw insertError;
-      await supabaseAdmin.from('interview_sessions').update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
-    } catch (e: any) {
-      console.error("[Next-Step] Cost-ceiling persist failed (non-fatal):", e?.message || e);
-    }
-
-    return new Response(JSON.stringify({
-      spokenQuestion: endMsg, nextQuestion: endMsg, answerStatus: 'answered', decision: 'END_INTERVIEW',
-      followUpIntent: '', decisionRationale: 'SERVER_COST_CEILING', coveredPoints: [], missingPoints: []
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
+      followUpIntent: '', decisionRationale: timedOut ? 'SERVER_HARD_TIMEOUT' : 'SERVER_COST_CEILING',
+      coveredPoints: [], missingPoints: [],
+    });
   }
 
   const memory = new InterviewMemory(claims, sessionData.job_role_context);
-  const transcript = (transcriptData || []).map((row: any) => ({
-    requestId: row.request_id,
-    questionId: row.question_id,
-    timestamp: new Date(row.timestamp).getTime().toString(),
-    question: row.question,
-    answer: row.answer,
-    claimId: row.claim_id,
-    claimText: row.claim_text,
-    experienceName: row.experience_name,
-    turnType: row.turn_type,
-    answerStatus: row.answer_status,
-    decision: row.decision,
-    coveredPoints: row.covered_points || [],
-    missingPoints: row.missing_points || []
-  }));
-  
-  if (requestId) {
-     const existingTurn = transcript.find((t: any) => t.requestId === requestId);
-     if (existingTurn && transcriptData) {
-         const rawRow = transcriptData.find((t: any) => t.request_id === requestId);
-         if (rawRow) {
-             return new Response(JSON.stringify({
-                spokenQuestion: rawRow.next_question,
-                nextQuestion: rawRow.next_question,
-                decision: existingTurn.decision,
-                answerStatus: existingTurn.answerStatus,
-                coveredPoints: existingTurn.coveredPoints,
-                missingPoints: existingTurn.missingPoints,
-                decisionRationale: '[Idempotency] Returned cached turn.',
-                transcript: transcript
-             }), { status: 200, headers: { "Content-Type": "application/json" } });
-         }
-     }
-  }
-
+  const transcript = restoreTurns(transcriptData);
   if (transcript.length > 0) memory.restoreFromTranscript(transcript);
 
   const currentClaim = memory.getCurrentClaim();
@@ -480,6 +447,7 @@ ${safeAnswer}
         try {
           for await (const chunk of streamResponse) {
             const textChunk = chunk.text;
+            if (!textChunk) continue;
             buffer += textChunk;
             finalJsonString += textChunk;
 
@@ -529,6 +497,7 @@ ${safeAnswer}
 
           let rawText = finalJsonString.trim().replace(/```json/gi, '').replace(/```/g, '');
           parsed = JSON.parse(rawText);
+          if (!isTurnDecision(parsed)) throw new Error('Invalid interview turn');
 
           // Deterministic override ladder — extracted, unit-tested logic (decision-engine.ts).
           // Sanitizes covered/missing points and may rewrite the decision + question in place.
@@ -561,7 +530,7 @@ ${safeAnswer}
             segmentIndex++;
           }
 
-          const turnType = parsed.decision === 'NEXT_CLAIM' ? 'transition' : (parsed.decision === 'REPEAT_QUESTION' ? 'repeat' : 'follow_up');
+          const turnType = parsed.decision === 'END_INTERVIEW' ? 'closing' : parsed.decision === 'NEXT_CLAIM' ? 'transition' : (parsed.decision === 'REPEAT_QUESTION' ? 'repeat' : 'follow_up');
           const uniqueCovered = Array.from(new Set(parsed.coveredPoints || [])) as string[];
           const missingPts = (parsed.missingPoints || []) as string[];
 
@@ -592,7 +561,8 @@ ${safeAnswer}
             if (insertError && insertError.code !== '23505') throw insertError;
 
             if (parsed.decision === 'END_INTERVIEW') {
-               await supabaseAdmin.from('interview_sessions').update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
+               const { error } = await supabaseAdmin.from('interview_sessions').update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
+               if (error) throw error;
             }
           } catch (e: any) {
             persisted = false;
@@ -647,7 +617,7 @@ ${safeAnswer}
   // -----------------------------------------------------
   // FALLBACK OR FAST-PATH (When parsed is populated early)
   // -----------------------------------------------------
-  const turnType = parsed.decision === 'NEXT_CLAIM' ? 'transition' : (parsed.decision === 'REPEAT_QUESTION' ? 'repeat' : 'follow_up');
+  const turnType = parsed.decision === 'END_INTERVIEW' ? 'closing' : parsed.decision === 'NEXT_CLAIM' ? 'transition' : (parsed.decision === 'REPEAT_QUESTION' ? 'repeat' : 'follow_up');
   const uniqueCovered = Array.from(new Set(parsed.coveredPoints || [])) as string[];
   const missingPts = (parsed.missingPoints || []) as string[];
 
@@ -674,7 +644,8 @@ ${safeAnswer}
     if (insertError && insertError.code !== '23505') throw insertError;
 
     if (parsed.decision === 'END_INTERVIEW') {
-       await supabaseAdmin.from('interview_sessions').update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
+       const { error } = await supabaseAdmin.from('interview_sessions').update({ status: 'INTERVIEW_ENDED', phase: 'completed' }).eq('id', sessionId);
+       if (error) throw error;
     }
   } catch (e: any) {
     console.error("[Next-Step] Turn persist failed:", e?.message || e);

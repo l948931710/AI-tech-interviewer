@@ -87,8 +87,8 @@ function overrideTransitionQuestion(mode: PhraseMode, language: 'zh-CN' | 'en-US
         : `Alright. Next stage: ${nextClaim.topic}. ${nextClaim.claim}`;
     default:
       return zh
-        ? `好的。接下来聊聊另一段经历：${nextClaim.experienceName}。关于"${nextClaim.claim}"，能详细说说吗？`
-        : `Alright. Let's move to ${nextClaim.experienceName}. Could you elaborate on "${nextClaim.claim}"?`;
+        ? `好的。接下来聊聊另一段经历：${nextClaim.experienceName || nextClaim.topic}。关于"${nextClaim.claim}"，能详细说说吗？`
+        : `Alright. Let's move to ${nextClaim.experienceName || nextClaim.topic}. Could you elaborate on "${nextClaim.claim}"?`;
   }
 }
 
@@ -142,7 +142,7 @@ function genericDeepenQuestion(mode: PhraseMode, language: 'zh-CN' | 'en-US'): s
 // 1. Non-answer fast-path detection
 // ---------------------------------------------------------------------------
 
-const NON_ANSWER_PATTERNS = /^(不知道|不清楚|不了解|没做过|没有|不会|不记得|不太清楚|不太了解|不太知道|我不知道|我不清楚|我不了解|我没做过|我不会|我不记得|没什么|没有了|就这些|说不上来|想不起来|pass|skip|i don'?t know|no idea|not sure|i'?m not sure)$/i;
+const NON_ANSWER_PATTERNS = /^(不知道|不清楚|不了解|没做过|没有|不会|不记得|不太清楚|不太了解|不太知道|我不知道|我不清楚|我不了解|我没做过|我不会|我不记得|没什么|没有了|就这些|说不上来|想不起来|pass|skip|i don['’]?t know|no idea|not sure|i['’]?m not sure)$/i;
 
 // The client submits these exact markers when the silence-escalation ladder
 // auto-skips a question. They are machine-generated, so handle them
@@ -163,6 +163,15 @@ export interface NonAnswerContext {
   mode?: InterviewMode;
 }
 
+export function isNonAnswer(answer: string): boolean {
+  const trimmed = answer.trim();
+  const isSkipMarker = SKIP_MARKER_PATTERNS.some((p) => p.test(trimmed));
+  // ASR often appends terminal punctuation ("不知道。", "not sure..."); strip
+  // it so the exact-match patterns still hit the fast path.
+  const normalized = trimmed.replace(/[\s。．.，,！!？?~～…]+$/g, '');
+  return isSkipMarker || (trimmed.length < 30 && NON_ANSWER_PATTERNS.test(normalized));
+}
+
 /**
  * Detects if a candidate answer is a non-answer and returns a deterministic
  * fast-path response if so. Returns null if the answer should go to the LLM.
@@ -171,14 +180,7 @@ export function detectNonAnswer(
   answer: string,
   ctx: NonAnswerContext
 ): Record<string, any> | null {
-  const trimmed = answer.trim();
-  const isSkipMarker = SKIP_MARKER_PATTERNS.some((p) => p.test(trimmed));
-  // ASR often appends terminal punctuation ("不知道。", "not sure..."); strip
-  // it so the exact-match patterns still hit the fast path.
-  const normalized = trimmed.replace(/[\s。．.，,！!？?~～…]+$/g, '');
-  if (!isSkipMarker && (trimmed.length >= 30 || !NON_ANSWER_PATTERNS.test(normalized))) {
-    return null;
-  }
+  if (!isNonAnswer(answer)) return null;
 
   const mustVerifyPoints = ctx.currentClaimMustVerify;
   const missingPts = mustVerifyPoints.filter(p => !ctx.previouslyCoveredPoints.includes(p));
@@ -224,6 +226,15 @@ export function detectNonAnswer(
 // 2. Decision override logic (post-LLM)
 // ---------------------------------------------------------------------------
 
+// Structured generation can still return incomplete JSON. Refuse a bad
+// turn before it can be persisted or applied to the replayed transcript.
+export function isTurnDecision(value: any): boolean {
+  return !!value && ['FOLLOW_UP', 'NEXT_CLAIM', 'END_INTERVIEW', 'REPEAT_QUESTION'].includes(value.decision) &&
+    ['answered', 'partial', 'non_answer', 'clarification_request'].includes(value.answerStatus) &&
+    [value.nextQuestion, value.spokenQuestion].every(q => typeof q === 'string' && !!q.trim()) &&
+    [value.coveredPoints, value.missingPoints].every(a => Array.isArray(a) && a.every(p => typeof p === 'string'));
+}
+
 export interface OverrideContext {
   question: string;
   repeatCountForCurrentQuestion: number;
@@ -248,12 +259,12 @@ export interface OverrideContext {
  * Mutates `parsed` in place and returns whether any override was applied.
  *
  * Rule precedence (first match wins):
- * 1. clarification_request + first occurrence → REPEAT_QUESTION
- * 2. forceNextClaim active → NEXT_CLAIM or END_INTERVIEW
- * 3. non_answer + consecutive ≥ 1 → NEXT_CLAIM or END_INTERVIEW
+ * 1. forceNextClaim or consecutive non-answers → NEXT_CLAIM or END_INTERVIEW
+ * 2. First clarification request → REPEAT_QUESTION
+ * 3. Invalid repeat → rephrase or move on at the depth limit
  * 4. too few questions asked + LLM says leave → FOLLOW_UP (min-question floor)
  * 5. follow-up limit reached + LLM says FOLLOW_UP → NEXT_CLAIM or END_INTERVIEW
- * 6. no next claim + LLM says NEXT_CLAIM → END_INTERVIEW
+ * 6. Advance only when a next claim exists, otherwise close
  */
 export function applyDecisionOverrides(parsed: Record<string, any>, ctx: OverrideContext): boolean {
   // Sanitize coveredPoints and missingPoints against mustVerify. A point the
@@ -267,16 +278,18 @@ export function applyDecisionOverrides(parsed: Record<string, any>, ctx: Overrid
 
   let decisionOverridden = false;
 
-  if (parsed.answerStatus === 'clarification_request' && ctx.repeatCountForCurrentQuestion === 0 && parsed.decision !== 'REPEAT_QUESTION') {
+  const advance = ctx.nextClaim ? 'NEXT_CLAIM' : 'END_INTERVIEW';
+  const canRepeat = parsed.answerStatus === 'clarification_request' && ctx.repeatCountForCurrentQuestion === 0;
+  if (ctx.forceNextClaim || (parsed.answerStatus === 'non_answer' && ctx.consecutiveNonAnswers >= 1)) {
+    decisionOverridden = parsed.decision !== advance;
+    parsed.decision = advance;
+  } else if (canRepeat && parsed.decision !== 'REPEAT_QUESTION') {
     parsed.decision = 'REPEAT_QUESTION';
     parsed.nextQuestion = ctx.question;
     parsed.spokenQuestion = ctx.question;
     decisionOverridden = true;
-  } else if (ctx.forceNextClaim && parsed.decision !== 'NEXT_CLAIM' && parsed.decision !== 'END_INTERVIEW') {
-    parsed.decision = ctx.nextClaim ? 'NEXT_CLAIM' : 'END_INTERVIEW';
-    decisionOverridden = true;
-  } else if (parsed.answerStatus === 'non_answer' && ctx.consecutiveNonAnswers >= 1 && parsed.decision !== 'NEXT_CLAIM' && parsed.decision !== 'END_INTERVIEW') {
-    parsed.decision = ctx.nextClaim ? 'NEXT_CLAIM' : 'END_INTERVIEW';
+  } else if (!canRepeat && parsed.decision === 'REPEAT_QUESTION') {
+    parsed.decision = ctx.followUpCountForCurrentClaim >= ctx.maxFollowUpsPerClaim ? advance : 'FOLLOW_UP';
     decisionOverridden = true;
   } else if ((parsed.answerStatus === 'partial' || parsed.answerStatus === 'answered') && ctx.totalQuestionsAskedForCurrentClaim < ctx.minQuestionsPerClaim && (parsed.decision === 'NEXT_CLAIM' || parsed.decision === 'END_INTERVIEW') && !ctx.forceNextClaim) {
     parsed.decision = 'FOLLOW_UP';
@@ -287,8 +300,8 @@ export function applyDecisionOverrides(parsed: Record<string, any>, ctx: Overrid
       parsed.decision = ctx.nextClaim ? 'NEXT_CLAIM' : 'END_INTERVIEW';
       decisionOverridden = true;
     }
-  } else if (!ctx.nextClaim && parsed.decision === 'NEXT_CLAIM') {
-    parsed.decision = 'END_INTERVIEW';
+  } else if ((parsed.decision === 'NEXT_CLAIM' || parsed.decision === 'END_INTERVIEW') && parsed.decision !== advance) {
+    parsed.decision = advance;
     decisionOverridden = true;
   }
 
